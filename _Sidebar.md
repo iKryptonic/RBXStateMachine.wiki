@@ -1,24 +1,30 @@
-### Basics
-* [Home](Home)
-* [Getting Started](Getting-Started)
-* [Quick Start](Quick-Start)
+### 🚀 Getting Started
+*   [Home](Home)
+*   [Installation Guide](Getting-Started)
+*   [5-Minute Quick Start](Quick-Start)
 
 ---
 
-### Core Guides
-* [Architecture](Architecture)
-* [Registration Guide](Registration-Guide)
-* [Tests](Tests)
+### 🧠 Core Concepts
+*   [System Architecture](Architecture)
+*   [Registration & Implementation](Registration-Guide)
+*   [Mastering StateMachines](API-BaseStateMachine)
+*   [Mastering Entities](API-BaseEntity)
 
 ---
 
-### API Reference
-* [Cheatsheet](API-Reference)
-* [Orchestrator](API-Orchestrator)
-* [StateMachine](API-BaseStateMachine)
-* [Entity](API-BaseEntity)
-* [Scheduler](API-Scheduler)
-* [Logger](API-Logger)
-* [Signal](API-Signal)
-* [BehaviorTree](API-BehaviorTree)
-* [Persistence](API-EntityPersistence)
+### 🔧 Framework API
+*   [API Cheatsheet](API-Reference)
+*   [Orchestrator](API-Orchestrator)
+*   [Scheduler & Timing](API-Scheduler)
+*   [DataStore & Persistence](API-EntityPersistence)
+*   [Signals & Events](API-Signal)
+*   [Behavior Trees](API-BehaviorTree)
+
+---
+
+### 🛠️ Reference
+*   [API Type Definitions](API-Types)
+*   [Testing & Validation](Tests)
+*   [API Completeness Checklist](API-Completeness-Checklist)
+*   [Settings & Configuration](API-Settings)

@@ -1,118 +1,131 @@
 # API: BaseStateMachine
 
-Derived from the in-repo cheatsheet (`FSM/README.md`).
+The **BaseStateMachine** is the abstract foundation for all logic controllers. It manages time, priority-based updates, and transition safety.
 
-## 🧠 BaseStateMachine
+---
 
-The behavioral controller (FSM/HFSM).
+## 🏗️ The Property Hierarchy (Shadowing)
+BaseStateMachine uses a custom `__index` to allow for ergonomic coding. When you access `fsm.SomeKey`, the framework checks in this order:
 
-A StateMachine drives *behavior over time*. It runs inside a shared Heartbeat loop and transitions between named states.
+1.  **Reserved Fields**: Check if the key is a built-in property like `State` or `Id`.
+2.  **Class Methods**: Check if the key is a function you defined in your implementation module (e.g., `fsm:MyHelper()`).
+3.  **Context Shortcut**: Check if the key exists in `fsm.Context`. This allows you to write `fsm.Player` instead of `fsm.Context.Player`.
+4.  **Raw Table**: Check the instance table itself.
 
-Use a StateMachine when you have multi-step logic that benefits from explicit phases and transitions (quests, jobs, AI, door opening sequences, crafting pipelines). Sub-machines (`AddSubMachine`) let you build hierarchical flows (HFSM) without losing readability.
+---
 
-State representation:
+## 🔧 Core Methods
 
-- A state can be a **function** (legacy style) or a **table/object** with methods like `OnEnter`, `OnHeartbeat`, `OnLeave` and optional transition conditions.
-- `validOutcomes` provides a safety net so that “illegal” transitions are rejected early and logged.
+### `Start(params)`
+Initiates the state machine and registers it with the [Global Heartbeat Loop](Architecture#stage-3-runtime-loop).
+*   **params.State**: The string name of the initial state.
+*   **params.Args**: (Optional) An array of arguments to pass to the initial state's `OnEnter` function.
+> [!IMPORTANT]
+> Calling `Start` on an already active machine is a no-op.
 
-| Method | Signature | Description |
-| :--- | :--- | :--- |
-| `new` | `(params: { Id: string, Name: string, ValidStates: { string }?, TerminalStates: { string }?, Context: any?, Priority: number? }): FSM` | Low-level constructor used by `.Extend(...)` subclasses and tests. |
-| `Extend` | `(def: { className: string, validStates: { string }?, terminalStates: { string }?, context: table?, Priority: number? }): class` | Creates a new StateMachine class template. |
-| `AddState` | `(name: string, state: function|table, validOutcomes: { string }?): ()` | Registers a state and optional legal transition list. |
-| `AddSubMachine` | `(name: string, subMachineClass: any, config: { InitialState: string, Transitions: { OnCompleted: string, OnFailed: string, OnCancelled: string? }, StoreReference: string? }): ()` | Registers a hierarchical sub-machine state. |
-| `Manage` | `(obj: any): any` | Registers an object for cleanup. |
-| `Start` | `(params: { State: string, Args: { any }? }): ()` | Begins execution (registers into global tick loop). |
-| `ChangeState` | `(params: { Name: string, Args: { any }? }): ()` | Transitions to a new state (or set `fsm.State = "..."`). |
-| `Finish` | `(): ()` | Stops the machine with Completed status. |
-| `Fail` | `(reason: string): ()` | Stops the machine with Failed status. |
-| `Cancel` | `(): ()` | Stops the machine with Cancelled status. |
-| `Destroy` | `(): ()` | Tears down the machine and disconnects managed resources. |
-| `Log` | `(params: { Level: "INFO"|"WARN"|"ERROR"|"DEBUG", Message: string, Data: any? }): ()` | Records a log entry into machine history. |
-| `RegisterStates` | `(): ()` | Virtual method; override in subclasses to call `AddState/AddSubMachine`. |
-| `OnCleanup` | `(): ()` | Virtual method; called during teardown. |
+### `AddState(name, state, validOutcomes)`
+Registers a state.
+*   **name**: Unique identifier.
+*   **state**: Either a `function` or a `StateObject` (see below).
+*   **validOutcomes**: (Optional) A list of state names this state is allowed to transition to. If provided, any transition to an unlisted state will trigger an `ERROR` log and fail.
 
-Signals/events (these are `Signal` instances from this library):
+### `ChangeState(params)`
+Triggers a transition.
+*   **params.Name**: Target state.
+*   **params.Args**: (Optional) Arguments for `OnEnter`.
+> [!NOTE]
+> You can also use the shorthand `fsm.State = "NewState"`.
 
-- `fsm.Completed:Fire()`
-- `fsm.Failed:Fire(reason: string)`
-- `fsm.Cancelled:Fire()`
-- `fsm.StateChanged:Fire(newState: string, oldState: string?)`
+---
 
-### 🧠 State Types
+## 🧠 State Definitions
 
-#### 1. Function State (Simple)
-Best for fire-and-forget or instant logic.
+### 1. Simple Function States
+Best for one-off logic.
 ```lua
-fsm:AddState("Idle", function(fsm, arg1)
-    print("Entered Idle with", arg1)
-    fsm.State = "Patrol" -- Immediate transition
+fsm:AddState("Idle", function(fsm, player)
+    print("Player entered:", player.Name)
+    fsm.State = "Running"
 end)
 ```
 
-#### 2. StateObject (Advanced)
-Best for logic that needs to run every frame or handle complex entry/exit.
+### 2. StateObjects (Full Lifecycle)
+Best for persistent behaviors.
 ```lua
 fsm:AddState("Patrol", {
-    OnEnter = function(self, fsm) 
-        fsm.WaitSpan = 5 -- Stay here for 5s
+    OnEnter = function(self, fsm, waitTime) 
+        fsm.WaitSpan = waitTime 
     end,
-    OnHeartbeat = function(self, fsm, dt)
-        -- Move towards next waypoint
+    OnHeartbeat = function(self, fsm, dt) 
+        -- Runs every (Priority) frames
     end,
-    OnLeave = function(self, fsm)
-        -- Cleanup navigation paths
+    OnLeave = function(self, fsm) 
+        -- Runs right before transitioning out
     end,
     Transitions = {
-        { TargetState = "Chase", Condition = function(fsm) return fsm.CanSeePlayer end }
+        { 
+            TargetState = "Alert", 
+            Condition = function(fsm, dt) return fsm.CanSeeEnemy end 
+        }
     }
 })
 ```
 
 ---
 
-### ⏳ The `WaitSpan` System
+## 🔗 Hierarchical FSMs (Sub-Machines)
 
-`fsm.WaitSpan` is a built-in timer for state transitions. 
-
-- When you set `fsm.WaitSpan = 5`, the machine will **block** all state transitions for 5 seconds.
-- Once the timer expires, the machine evaluates its next move (e.g., an automatic transition).
-- `WaitSpan` is automatically reset to `0` whenever `ChangeState` is successfully called.
-
----
-
-### 🔗 Sub-Machines (HFSM)
-
-Use `AddSubMachine` to delegate logic to another class. The parent FSM will "pause" its own logic and wait for the child to finish.
+`AddSubMachine` allows you to treat an entire StateMachine class as a single state in a parent machine.
 
 ```lua
-fsm:AddSubMachine("Cleaning", RobotCleaningJob, {
-    InitialState = "Mop",
+fsm:AddSubMachine("Combat", CombatAIClass, {
+    InitialState = "Approach",
     Transitions = {
-        OnCompleted = "Recharge", -- If sub-fsm calls :Finish()
-        OnFailed = "ErrorState",    -- If sub-fsm calls :Fail()
+        OnCompleted = "Victory",
+        OnFailed = "Retreat",
     },
-    StoreReference = "ActiveJob" -- Access child via fsm.ActiveJob
+    StoreReference = "ActiveCombat" -- self.ActiveCombat will point to the child
 })
 ```
 
+*   **Context Passing**: The child FSM **inherits the parent's Context table**. Any data you put in `fsm.Context` on the parent is instantly available to the child.
+*   **Lifecycle Sync**: If the parent transitions out of the "SubMachine" state, the child is automatically `Cancelled`.
+
 ---
 
-### ⚖️ Priorities
+## ⏳ Critical Logic: The `WaitSpan`
 
-Defines how often `_Update(dt)` runs. Lower values = higher frequency.
+The `WaitSpan` is a built-in "wait" mechanic that prevents state-transition race conditions.
 
-| Level | Value | Usage |
+### How it works internally:
+1.  When you set `fsm.WaitSpan = 5`, the machine sets a timer.
+2.  It increments an internal `_transitionId`.
+3.  Even if you call `fsm.State = "Foo"` multiple times, only the **latest** call is executed when the timer expires.
+
+### ⚠️ Edge Case: The Race Condition
+If you set `fsm.WaitSpan = 5` and then immediately (within the same Lua thread) call `fsm.ChangeState`, the second call will **invalidiate** the WaitSpan. 
+> [!CAUTION]
+> Setting `fsm.State` always resets `fsm.WaitSpan` to `0` immediately to ensure clean transitions.
+
+---
+
+## ⚖️ Update Priorities
+
+The `Priority` setting determines how often `OnHeartbeat` and `Transitions` are checked.
+
+| Priority | Interval (60fps) | Best Use Case |
 | :--- | :--- | :--- |
-| **Render** | 1 | UI, Smooth Camera, Visual Effects |
-| **High** | 2 | Fast-paced combat AI |
-| **Medium** | 5 | Standard NPC behavior (Default) |
-| **Low** | 10 | Background environment logic |
-| **Background**| 30 | Telemetry, infrequent polling |
+| **1 (Render)** | ~16ms | Camera control, smooth VFX |
+| **5 (Medium)** | ~83ms | Standard AI, Pathfinding checks |
+| **30 (Background)**| ~500ms | Telemetry, hunger/thirst loops |
+
+> [!TIP]
+> Each FSM is assigned a random **Frame Offset**. This ensures that if you have 100 FSMs with Priority 10, only 10 will run on any single frame, perfectly distributing the CPU load.
 
 ---
 
-### Extend vs new
+## 🧹 Managed Cleanup
 
-- Use `BaseStateMachine.Extend(def)` to define a reusable **class template** (attach `RegisterStates`, `OnCleanup`, helpers). This is what the Factory/Registry compiles and exposes as `shared.StateMachine.*`.
-- Use `BaseStateMachine.new(params)` to construct the base runtime directly (good for one-offs/tests), but you don’t get a registry-friendly class table unless you wrap it yourself.
+Always use `self:Manage(object)` for any scratch instances, connections, or child objects.
+*   When the FSM is `Destroyed`, it will automatically call `:Disconnect()` on connections and `:Destroy()` on Instances.
+*   This prevents memory leaks in long-running servers.

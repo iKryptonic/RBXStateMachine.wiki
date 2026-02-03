@@ -1,40 +1,71 @@
 # API: DataStoreHandler
 
-Derived from the in-repo cheatsheet (`FSM/README.md`).
+The **DataStoreHandler** is a robust, high-level wrapper around Roblox's `DataStoreService`. It is designed to handle the "Flakiness" of the standard API by providing automatic retries, throttling, and caching.
 
-## 💾 DataStoreHandler
+---
 
-Thin wrapper around `DataStoreService` with throttling, optional retries, and optional caching.
+## 🛡️ Built-in Safeguards
 
-Use `DataStoreHandler.get(...)` when you want a single place to manage datastore access patterns and error handling. It provides:
+Roblox DataStores have strict rate limits. The DataStoreHandler implements three layers of protection:
 
-- **Built-in Throttling**: Automatically enforces a **7-second cooldown** per key for write operations (`Set`, `Update`, `Increment`, `Remove`) to prevent `6-second` limit errors.
-- **Automatic Retries**: Optional exponential backoff for transient Roblox DataStore failures.
-- **Read Caching**: Optional TTL-based caching for frequent `GetAsync` calls.
+### 1. The 7-Second Key Throttle
+Roblox allows writing to the same key only once every 6 seconds. 
+*   **The Problem**: If your code calls `SetAsync` too quickly, the script throws an error.
+*   **The Solution**: DataStoreHandler maintains a `lastUsage` timestamp for every key. If you try to write to a key within 7 seconds of the last write, the method **immediately returns `false, nil, "Throttled"`**.
+*   This prevents your script from ever hitting the actual Roblox error.
 
-This is used by `EntityPersistence` (and therefore by Orchestrator persistence) to store entity state.
+### 2. Automatic Retries (Exponential Backoff)
+DataStore operations often fail due to transient network issues.
+*   The handler uses a `retryCall` helper.
+*   It will attempt the operation up to **5 times** (default).
+*   Between tries, it yields for a duration calculated as: `baseDelay + jitter * random()`.
+*   This ensures that a momentary Roblox outage doesn't crash your player's data session.
 
-| Method | Signature | Description |
+### 3. Read Caching
+To save on "Get" budget, you can enable TTL (Time-To-Live) caching.
+*   If `CachingTime > 0`, the handler stores the result of `GetAsync` in an internal Lua table.
+*   Future calls within that time window will return the **cached value** without hitting the Roblox API.
+
+---
+
+## 🔧 Core Methods
+
+### `get(databaseName, scope, orderedBool)`
+Retrieves a wrapped DataStore object.
+*   **databaseName**: The name of the store.
+*   **scope**: (Optional) Standard Roblox scope.
+*   **orderedBool**: (Optional) Set to `true` to get an `OrderedDataStore`.
+
+---
+
+## 📦 The DataStore Wrapper API
+
+Once you have a store via `get()`, it provides methods identical to the Roblox API, but with the safeguards mentioned above.
+
+| Method | Returns | Features |
 | :--- | :--- | :--- |
-| `ResetAccessCount` | `(): ()` | Resets internal access counters (used by Scheduler task). |
-| `get` | `(databaseName: string, scope: string?, orderedBool: boolean?): DataStore` | Returns a cached wrapper for a DataStore / OrderedDataStore. |
+| `GetAsync(Key)` | `(ok, val, err)` | Checks cache first. |
+| `SetAsync(Key, val)` | `(ok, nil, err)` | Enforces 7s throttle. |
+| `UpdateAsync(Key, fn)` | `(ok, val, err)` | Enforces 7s throttle. |
+| `IncrementAsync(Key, d)` | `(ok, val, err)` | Enforces 7s throttle. Updates cache. |
+| `RemoveAsync(Key)` | `(ok, val, err)` | Enforces 7s throttle. Clears cache. |
 
-## DataStore wrapper
+---
 
-Returned by `DataStoreHandler.get(...)`.
+## ⚙️ Configuration
 
-| Method | Signature |
-| :--- | :--- |
-| `SetRetryConfig` | `(config: { enabled: boolean?, retries: number?, baseDelay: number?, jitter: number? }?): ()` |
-| `EnableRetry` | `(enabled: boolean): ()` |
-| `_call` | `(fn: () -> any): (boolean, any?, string?)` *(internal; retry-aware call helper)* |
-| `GetAsync` | `(Key: string): (boolean, any?, string?)` |
-| `SetAsync` | `(Key: string, value: any): (boolean, nil, string?)` |
-| `UpdateAsync` | `(Key: string, transformFunction: (any) -> any): (boolean, any?, string?)` |
-| `IncrementAsync` | `(Key: string, delta: number): (boolean, any?, string?)` |
-| `RemoveAsync` | `(Key: string): (boolean, any?, string?)` |
-| `SetCachingTime` | `(TimeInSeconds: number): ()` |
-| `GetDBName` | `(): string` |
-| `GetSortedAsync` | `(ascending: boolean, pagesize: number, minValue: number?, maxValue: number?): (boolean, any?, string?)` *(ordered stores only)* |
+### `EnableRetry(enabled)`
+Toggle the automatic retry logic. It is recommended to keep this `true` for production and `false` for debugging.
 
-Also exposes `OnUpdate` from the underlying Roblox DataStore object.
+### `SetCachingTime(seconds)`
+Sets the TTL for read operations. 
+*   **Default**: `0` (Disabled).
+*   **Recommended**: `30` to `60` for data that doesn't change often (like player settings).
+
+---
+
+## ⚠️ Edge Cases & Gotchas
+
+*   **Studio Behavior**: The retry logic includes a check for `RunService:IsStudio()`. In Studio, the handler will not wait between retries, allowing for faster debugging cycles.
+*   **Ordered Stores**: If `orderedBool` was true, the wrapper also exposes `GetSortedAsync`. Attempting to call this on a normal store will return an error.
+*   **Context Collision**: The internal cache is shared across the entire server. If two different modules access the same DataStore via `DataStoreHandler.get()`, they share the same cache and throttle timestamps.

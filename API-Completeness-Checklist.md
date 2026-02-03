@@ -1,14 +1,36 @@
 # API Completeness Checklist
 
-Use this as a quick parity checklist when updating code or docs. If you add a new exported method in code, add it to the relevant API page.
+Use this page to track the documentation status of each module. If a checkbox is unchecked, it means the module has received logic updates that are not yet reflected in the "Extreme Verbosity" documentation pass.
 
-- Orchestrator (`FSM/Orchestrator/init.luau`): `RegisterComponents`, `CreateEntity`, `CreateStateMachine`, `GetEntity`, `GetStateMachine`, `RetryStateMachine`, `CancelStateMachine`, `DeleteEntity`, `DeleteAllEntities`, `CancelAll`, `GetEntities`, `GetStateMachines`, `SendCommand`, `RegisterCommandHandler`, `RegisterRequestHandler`, `Request`, `PoolEntity`, `GetPooledEntity`, `RegisterEventBus`, `GetEventBus`, `FireEventBus`, `AwaitEventBus`, `StartServiceManagerAPI`
-- BaseEntity (`FSM/Orchestrator/Factory/BaseEntity.luau`): `new`, `Extend`, `Log`, `DefineSchema`, `SetContext`, `Manage`, `Serialize`, `Deserialize`, `UpdateEntity`, `ApplyChanges`, `Cleanup`, `GetValidProperties`, `AcquireLock`, `ReleaseLock`, `Destroy` (+ callable context shortcut)
-- BaseStateMachine (`FSM/Orchestrator/Factory/BaseStateMachine.luau`): `new`, `Extend`, `AddState`, `AddSubMachine`, `Manage`, `Start`, `ChangeState`, `Finish`, `Fail`, `Cancel`, `Destroy`, `Log`, `RegisterStates`, `OnCleanup` (+ internal `_Update`, `_Teardown`)
-- Scheduler (`FSM/Orchestrator/Scheduler.luau`): `new`, `Initialize`, `Clear`, `Schedule`, `AddToHistory`, `Deschedule`, `GetTask`, `GetTaskCount`, `ExecuteTask`, `GetSyncData`, `CheckAdmin`, `ExposeAPI`, `ResetTask`, `GenerateKey`, `Start`, `Step` (+ internal `_internalExecute`, `_heapPush`, `_heapPop`)
-- Logger (`FSM/Orchestrator/Logger.luau`): `new`, `Log`, `GetHistory`
-- BehaviorTree (`FSM/Orchestrator/BehaviorTree.luau`): `Selector`, `Sequence`, `Inverter`, `Succeeder`, `Condition`, `SetState` (+ `BehaviorTreeStatus` constants)
-- Factory (`FSM/Orchestrator/Factory/init.luau`): `Get`, `GetAll`, `LoadSubclasses`
-- Signal (`FSM/Orchestrator/Signal.luau`): `new`, `Connect`, `Once`, `Fire`, `Wait`, `Destroy`
-- DataStoreHandler (`FSM/Orchestrator/DataStoreHandler.luau`): `ResetAccessCount`, `get` (+ wrapper methods)
-- EntityPersistence (`FSM/Orchestrator/EntityPersistence/init.luau`): `new`, `Save`, `Load`, `Update`, `Delete`
+---
+
+## 🏛️ The 4 Pillars
+- [x] **Orchestrator**: [API-Orchestrator](API-Orchestrator) (Full networking/pooling audit done)
+- [x] **BaseStateMachine**: [API-BaseStateMachine](API-BaseStateMachine) (WaitSpan/Sub-Machine audit done)
+- [x] **BaseEntity**: [API-BaseEntity](API-BaseEntity) (Transaction/Locking audit done)
+- [x] **Scheduler**: [API-Scheduler](API-Scheduler) (Aging/Heap audit done)
+
+---
+
+## 🔧 Sub-Systems
+- [x] **Signal**: [API-Signal](API-Signal)
+- [x] **BehaviorTree**: [API-BehaviorTree](API-BehaviorTree)
+- [x] **DataStoreHandler**: [API-DataStoreHandler](API-DataStoreHandler)
+- [x] **EntityPersistence**: [API-EntityPersistence](API-EntityPersistence)
+- [x] **Settings**: [API-Settings](API-Settings)
+- [x] **Types**: [API-Types](API-Types)
+
+---
+
+## 🚀 Guides & Tutorials
+- [x] **Architecture**: Detailed lifecycle walkthrough.
+- [x] **Getting Started**: Folder structure and bootstrap.
+- [x] **Quick Start**: Annotated "Spinning Part" demo.
+- [x] **Registration**: Registry-Implementation split guide.
+
+---
+
+## 🛠️ Infrastructure
+- [x] **Testing**: Spec pattern and TestEZ guide.
+- [x] **Sidebar**: Categorized navigation.
+- [x] **Footer**: Multi-page navigation.

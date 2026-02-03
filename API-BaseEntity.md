@@ -1,105 +1,105 @@
 # API: BaseEntity
 
-Derived from the in-repo cheatsheet (`FSM/README.md`).
-
-## 🏗️ BaseEntity
-
-Managed data authority and physical proxy.
-
-An Entity is a schema-validated wrapper around a Roblox `Instance` (or model) that helps you:
-
-- Keep **authoritative state** in one place (usually the server).
-- Validate and stage changes through a schema.
-- Replicate only the fields you explicitly mark with `Replicate = true`.
-- Persist only the fields you explicitly mark with `Persist = true`.
-
-You typically extend `BaseEntity` to define a new Entity “class”, then create instances via `Orchestrator.CreateEntity(...)`. Use `ApplyChanges(changes)` to update the physical Roblox instance in response to data changes.
-
-Why use Entities instead of raw Instances?
-
-- You get a clear contract for what data exists (Schema).
-- You get controlled mutation (pending changes + commit).
-- You get opt-in replication/persistence per property.
-
-| Method | Signature | Description |
-| :--- | :--- | :--- |
-| `new` | `(params: { Name: string, Instance: Instance, OwnerId: string? }, class: any?): Entity` | Low-level constructor used by Factory/Orchestrator. Prefer `Extend(...)` + Orchestrator creation. |
-| `Extend` | `(def: { Name: string, Schema: table? }): class` | Creates a new Entity class (Schema may be omitted; defaults to empty). |
-| `Log` | `(params: { Level: "INFO"|"WARN"|"ERROR"|"DEBUG", Message: string }): ()` | Records a log entry for this entity. |
-| `DefineSchema` | `(schema: { [string]: PropertyDef }): ()` | Replaces the active Schema table (advanced). |
-| `SetContext` | `(key: any, value: any): ()` | Stores non-schema data used for internal logic (`entity.Context`-style access). |
-| `UpdateEntity` | `(lockingCallerId: string?): boolean` | Commits pending changes, fires `StateUpdated`, and (server) triggers replication/persistence. If the Entity is locked, the caller must provide the lock id. |
-| `ApplyChanges` | `(changes: table): ()` | Virtual method; implement for visual/physical updates. |
-| `Cleanup` | `(): ()` | Virtual method; called during `Destroy()` for subclass cleanup. |
-| `Serialize` | `(): table` | Returns a table of properties marked `Persist = true`. |
-| `Deserialize` | `(data: table): ()` | Loads persistent data into the entity. |
-| `GetValidProperties` | `(): { [string]: PropertyDef }` | Returns the Schema table used for type/replication/persistence decisions. |
-| `AcquireLock` | `(callerId: string): boolean` | Attempts to acquire an entity lock. |
-| `ReleaseLock` | `(callerId: string): boolean` | Releases an acquired lock. |
-| `Manage` | `(obj: any): any` | Registers an object (Instance/Connection) for cleanup. |
-| `Destroy` | `(): ()` | Cleans up the Entity and its managed resources. |
-
-### ⚡ The `UpdateEntity` Lifecycle
-
-`UpdateEntity()` is transactional. Changes are not applied to the "official" data or replicated until you call it.
-
-1.  **Stage**: You set `entity.Health = 100`. The value is stored in a `Pending` table.
-2.  **Commit**: You call `entity:UpdateEntity()`.
-3.  **Validate**: The framework checks if the entity is valid and not locked by someone else.
-4.  **Authoritative Save**: `Data` is updated with `Pending` values.
-5.  **Visual Sync**: `ApplyChanges(changes)` is called.
-6.  **Broadcast**: (Server) Replicated fields are sent to clients.
-
-> [!NOTE]
-> `UpdateEntity` returns `false` if:
-> - The entity is destroyed (`IsValid == false`).
-> - The entity is locked by another `callerId`.
-> - There are no pending changes.
-> - The entity is "immutable" (subclass didn't override `ApplyChanges`).
+The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validated Proxy" for a physical Roblox Instance.
 
 ---
 
-### 🔒 Locking (Concurrency)
+## 🛡️ The Schema Concept
 
-Use `AcquireLock(id)` if you want to ensure no other system mutates your entity while you're performing a multi-step operation (like a long animation or a sequenced trade).
+Unlike standard Roblox Instances, you cannot add ad-hoc properties to an Entity. Every field must be defined in the [Registry](Registration-Guide).
+
+### Why use a Schema?
+1.  **Type Safety**: Prevents setting a string to a field that expects a number.
+2.  **Typo Protection**: Setting `entity.Hleath = 50` will throw an error instead of silently creating a new variable.
+3.  **Efficiency**: Only fields marked `Replicate = true` are sent over the network.
+
+---
+
+## 🔧 Core Methods
+
+### `UpdateEntity(callerId)`
+This is the most important method. It **commits** all your property changes.
+*   **Stage**: Setting `entity.Health = 100` does not change the entity's internal "Data" table immediately. It goes into a "Pending" table.
+*   **Commit**: Calling `UpdateEntity()` moves "Pending" to "Data" and starts the replication process.
+*   **Returns**: `true` if changes were committed; `false` if the entity is locked or no changes were found.
+
+### `AcquireLock(callerId) / ReleaseLock(callerId)`
+Enables simple concurrency control.
+*   When locked, any `UpdateEntity()` call that does not provide the matching `callerId` will be rejected.
+*   **Edge Case**: If a system crashes while holding a lock, the entity remains un-mutable. Always use a `pcall` or a timeout when using locks.
+
+### `Manage(object)`
+Similar to the StateMachine version, this tracks objects for cleanup.
+*   If the underlying `entity.Instance` is destroyed, the Entity proxy calls `Destroy()` on all managed objects automatically.
+
+---
+
+## ⚡ The `ApplyChanges` Lifecycle
+
+When `UpdateEntity()` is called (on the Server) or a replication packet arrives (on the Client), the `ApplyChanges(changes)` method is invoked.
+
+### Internal Order of Operations:
+1.  **Server**: Logic mutates proxy fields.
+2.  **Server**: `UpdateEntity()` is called.
+3.  **Server**: `ApplyChanges` runs (Server-side side effects).
+4.  **Network**: Snapshot is sent to clients.
+5.  **Client**: Proxy updates its internal table.
+6.  **Client**: `ApplyChanges` runs (Visual updates, animations).
 
 ```lua
-if entity:AcquireLock("AnimationSystem") then
-   entity.IsAnimating = true
-   entity:UpdateEntity("AnimationSystem")
-   
-   task.wait(2)
-   
-   entity.IsAnimating = false
-   entity:UpdateEntity("AnimationSystem")
-   entity:ReleaseLock("AnimationSystem")
+function MyEntity:ApplyChanges(changes)
+    -- 'changes' contains ONLY the keys that were modified in this transaction
+    if changes.Health then
+        print("Health changed to:", self.Health)
+        if RunService:IsClient() then
+            self:AnimateHealthBar() -- Visuals only run on client
+        end
+    end
 end
 ```
 
 ---
 
-Notes:
+## 💾 Persistence (DataStores)
 
-- `UpdateEntity(...)` will fast-fail (and log) if there are no pending changes, if the entity is destroyed, if the caller doesn’t hold the lock (when locked), or if the entity is “immutable” (i.e. `ApplyChanges` was not overridden / made mutable).
-- On the server, Orchestrator listens to `entity.StateUpdated` and replicates only schema keys with `Replicate = true`.
-- Signals/events (these are `Signal` instances from this library):
-    - `entity.StateUpdated:Fire(changes)` where `changes: { [string]: any }`
-    - `entity.Destroyed:Fire()`
-- Context shortcut: the entity is callable. `entity({ SomeKey = SomeValue })` stores values into its internal Context table (non-schema data).
+BaseEntity integrates directly with the framework's persistence layer.
 
-## 💾 Persistence Setup
-
-Entities can automatically Save/Load from DataStores.
-
-Use persistence when you want state to survive server restarts (e.g. world objects, player-owned structures, long-running jobs). Persistence is server-side only.
-
-1. **Mark Schema for Persistence**: Set `Persist = true` in the property definition.
-2. **Enable in Orchestrator**:
+### How to Persist Data:
+1.  In the Registry, mark properties with `Persist = true`.
+2.  Assign a `PersistenceKey` when creating the entity.
+3.  The framework will automatically handle the `Serialize` (data → table) and `Deserialize` (table → property) flow.
 
 ```lua
-Orchestrator.CreateEntity({
-    EntityClass = DoorEntity,
-    Persistent = true,
-    PersistenceKey = "WorldDoor_01",
-})
+-- Registry Entry
+Score = { Type = "number", Persist = true, Replicate = true }
 ```
+
+> [!IMPORTANT]
+> **Data Stripping**: When an entity is serialized for saving, the framework automatically ignores any field not marked with `Persist = true` in the schema. This ensures your DataStore entries stay small and relevant.
+
+---
+
+## 🧩 Internal Mechanics: The Metadata Proxy
+
+Entities use a double-metatable approach:
+1.  The **Instance Proxy**: Intercepts `__index` and `__newindex`.
+2.  The **Private Store**: Holds `Data`, `Pending`, `Context`, and `Schema`.
+
+### Transactional Guardrails
+If you attempt to set `entity.SomeField = "Value"` but `SomeField` is not in the schema, the framework will:
+1.  Check if `SomeField` exists in your **Implementation Module** (as a method).
+2.  Check if it's a reserved framework field.
+3.  Throw a "Property not found in schema" error.
+
+This strictness is what makes RBXStateMachine projects stable at 100k+ lines of code.
+
+---
+
+## 🗑️ Destruction
+
+An Entity is destroyed if:
+1.  `entity:Destroy()` is called manually.
+2.  `entity.Instance` is removed from the DataModel (parent becomes nil).
+3.  The Server calls `Orchestrator.DeleteEntity(id)`.
+
+Upon destruction, the `entity.Destroyed` signal fires, allowing other systems (like FSMs) to stop their logic.

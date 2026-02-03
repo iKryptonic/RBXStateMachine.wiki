@@ -1,102 +1,109 @@
-# Architecture
+# System Architecture
 
-This framework integrates the **Brain**, **Body**, **Pulse**, and **Nervous System** of your project into a single, high-performance lifecycle.
+RBXStateMachine follows a **Kernel-Subsystem** architecture. The **Orchestrator** acts as the kernel, managing the lifecycle of all entities and controllers.
 
 ---
 
-## 🏗️ The 4 Pillars
+## 🖼️ The 4 Pillars
 
-| Component | Layer | Role | Analog |
-| :--- | :--- | :--- | :--- |
-| **Orchestrator** | Service | Global Registry & Lifecycle Manager | The Nervous System |
-| **BaseStateMachine** | Logic | Behavioral flow and decision making | The Brain |
-| **BaseEntity** | Data | State authority and Instance proxy | The Body |
-| **Scheduler** | Timing | Async execution and frame budgeting | The Pulse |
+Understanding the framework requires understanding these four distinct roles.
 
 ```mermaid
 graph TD
-    subgraph "Nervous System"
-        O[Orchestrator]
-    end
-
-    subgraph "The Pulse"
+    subgraph "The Pulse (Timing)"
         S[Scheduler]
     end
 
-    subgraph "The Agent"
+    subgraph "The Nervous System (Management)"
+        O[Orchestrator]
+    end
+
+    subgraph "The Brain (Logic)"
         FSM[BaseStateMachine]
+    end
+
+    subgraph "The Body (Data & Physics)"
         E[BaseEntity]
         I[Roblox Instance]
     end
 
-    O -->|Spawns| FSM
-    O -->|Spawns| E
-    FSM -->|Controls| E
-    E -->|Wraps| I
-    S -->|Drives| FSM
-    S -->|DataStore Cycle| O
+    S -- "Budgeted Updates" --> FSM
+    O -- "Creates / Destroys" --> FSM
+    O -- "Creates / Syncs" --> E
+    FSM -- "Direct Mutates" --> E
+    E -- "Wraps" --> I
+    E -- "Replicates to" --> Clients((Clients))
 ```
 
 ---
 
-## 🛰️ System Bootstrapping (Initialization)
+### 1. Orchestrator (The Nervous System)
+The Orchestrator is a singleton that lives in `shared.FSM.Orchestrator`. It is responsible for:
+*   **Compilation**: Turning your "Registries" (simple data tables) into "Classes" (functional Lua objects).
+*   **Discovery**: Finding entities by ID (`GetEntity("NPCPotato")`).
+*   **Networking**: Bridging the gap between Server and Client via a single `RemoteEvent`.
+*   **Lifecycle**: Ensuring that when an NPC dies, its "Brain" (FSM) is also cleaned up.
 
-Everything begins with the **Orchestrator**. Upon game start, the Orchestrator performs a **Discovery** phase:
+### 2. BaseStateMachine (The Brain)
+The StateMachine is a **Logical Controller**. It does not have a CFrames or a Mesh; it has **States**.
+*   **Determinism**: Only one state is active at a time.
+*   **Events**: Fires signals like `Completed` or `Failed`.
+*   **Hierarchy**: Can run "Sub-FSMs" for deep AI trees.
 
-1.  **Registry Compile**: Scans your folders for Entity and StateMachine registry modules.
-2.  **Global Injection**: Injects the Scheduler, Logger, and Signal into the `shared` namespace.
-3.  **Bridge Creation**: Creates the network bridge (Remotes) for replication and the Service Manager.
+### 3. BaseEntity (The Body)
+The Entity is a **Data Wrapper** for a physical object.
+*   **Schema Enforcement**: You cannot set a property that isn't defined in the registry. This prevents typos like `entity.Healht = 100`.
+*   **Transactional**: Updates are "staged" and then "committed" via `UpdateEntity()`.
+*   **Automatic Cleanups**: If the Roblox Part is destroyed, the Entity proxy automatically self-destructs.
+
+### 4. Scheduler (The Pulse)
+The Scheduler is a **Fair-Share Task Runner**.
+*   **Frame Slicing**: If you have 100 tasks, but only a 2ms budget, it will run as many as possible and defer the rest to the next frame.
+*   **Aging**: It prevents "starvation" by increasing the priority of tasks that have been waiting.
+
+---
+
+## 🔄 The Runtime Flow
+
+This is what happens from start to stop:
+
+### Stage 1: Bootstrapping
+1.  Developer calls `Orchestrator:RegisterComponents()`.
+2.  The **Factory** scans your project folders.
+3.  It finds a registry entry (e.g., `DoorEntity`) and creates a class.
+4.  It finds an implementation module and attaches behaviors (methods).
+
+### Stage 2: Spawning
+1.  Server calls `Orchestrator.CreateEntity({ EntityClass = "Door", ... })`.
+2.  An ID (GUID) is generated if not provided.
+3.  The **Body** is born and mapped in `shared.FSM.Entities`.
+4.  Server calls `Orchestrator.CreateStateMachine({ StateMachineClass = "DoorAI", ... })`.
+5.  The **Brain** is born, linked to the Body, and mapped in `shared.FSM.StateMachines`.
+
+### Stage 3: Runtime Loop
+1.  **RunService** fires a Heartbeat.
+2.  The **Scheduler** checks its budget.
+3.  The **StateMachine** updates its `StateDuration` and runs `OnHeartbeat`.
+4.  The **StateMachine** decides to open the door: `entity.IsOpen = true; entity:UpdateEntity()`.
+5.  The **Entity** commits the change and fires a remote to all clients.
+6.  **Clients** receive the change and run `entity:ApplyChanges()`, starting a local Door tween.
+
+### Stage 4: Teardown
+1.  The machine reaches a `TerminalState` or is manually destroyed.
+2.  `_Teardown()` runs, stopping all loops.
+3.  `OnCleanup()` fires, allowing the developer to disconnect connections.
+4.  The proxy is nullified to allow Garbage Collection (GC).
+
+---
+
+## 🏮 Summary Table
+
+| Pillar | Focus | Location | Key Method |
+| :--- | :--- | :--- | :--- |
+| **Orchestrator** | Management | `shared.FSM.Orchestrator` | `RegisterComponents` |
+| **StateMachine** | Decision | `shared.StateMachine.*` | `ChangeState` |
+| **BaseEntity** | Body / Data | `shared.Entity.*` | `UpdateEntity` |
+| **Scheduler** | Performance | `shared.FSM.Scheduler` | `Schedule` |
 
 > [!IMPORTANT]
-> `Orchestrator:RegisterComponents()` must be called on both the Server and Client for shared modules to correctly resolve class names.
-
----
-
-## 🧬 The Spawning Flow (Creation)
-
-When spawning objects, the systems work in a **Body-First, Brain-Second** sequence:
-
-1.  **Body Creation**: `Orchestrator.CreateEntity` creates a proxy for the physical model and enforces a strict Schema.
-2.  **Brain Creation**: `Orchestrator.CreateStateMachine` is created to control that entity.
-3.  **The Link**: The Orchestrator passes the Entity into the Brain's **Context**. The Brain now has a Body to control.
-
----
-
-## ⚡ The Runtime Loop (Execution)
-
-1.  **Decision (Brain)**: The FSM or BT decides on an action.
-2.  **Instruction (Brain -> Body)**: The FSM sets schema fields on the Entity (e.g., `self.Entity.IsOpen = true`).
-3.  **Validation (Body)**: The Entity checks the Schema and stages the value in `Pending`.
-4.  **Transaction (Commit)**: The FSM calls `self.Entity:UpdateEntity()`.
-5.  **Execution (Pulse)**: The Scheduler ensures the update logic stays within the **Frame Budget**.
-
-> [!TIP]
-> Always use `self:Manage(obj)` inside your FSMs and Entities to ensure memory leaks are avoided during destruction.
-
----
-
-## 📖 Architecture Concepts
-
-*   **StateMachine**: The high-level controller managing states and transitions.
-*   **Context**: A shared table (`fsm.Context`) used to store shared data.
-*   **Entity Pattern**: Separates logic (decisions) from mechanism (visuals/physics).
-*   **Sub-Machine**: Allows nesting complexity by running an FSM as a state of another FSM.
-
----
-
-## ✅ Best Practices
-
-1.  **Use `fsm.Context`** instead of globals.
-2.  **Prioritize tasks**: Use `Render` for high-frequency UI/Visuals and `Low` for background AI.
-3.  **Guard Visuals**: Use `RunService:IsClient()` inside `ApplyChanges` for purely cosmetic updates.
-
-```lua
-local RunService = game:GetService("RunService")
-
-function MyEntity:ApplyChanges(changes)
-    if not RunService:IsClient() then
-        return
-    end
-    -- Apply visual-only changes (Tweens, ParticleEmitters, etc.)
-end
-```
+> Always think in terms of **Authority**. Only the Server should mutate Entity schema data. The Client should only observe and execute visuals.

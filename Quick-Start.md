@@ -1,179 +1,139 @@
-# Quick Start
+# 5-Minute Quick Start: The Spinning Part
 
-This quick start uses the **Factory + Registry + Implementation module** workflow.
+In this tutorial, we will create a part that spins. We will use an **Entity** to handle the rotation logic and a **StateMachine** to handle the toggle (Spin vs. Idle).
 
-## 0) Roblox hierarchy
+---
 
-Create this structure in `ReplicatedStorage`:
-
-*   `SharedModules/Orchestrator`
-*   `Entity/EntityRegistry`
-*   `Entity/SpinningPartEntity`
-*   `StateMachine/StateMachineRegistry`
-*   `StateMachine/SpinJob`
-
-> [!NOTE]
-> Also create a Part in `Workspace` named **SpinPart** for this demo.
-
-## 1) EntityRegistry
-
-`ReplicatedStorage/Entity/EntityRegistry`:
+## 🏗️ Step 1: Create the Entity Registry
+Create `ReplicatedStorage/Entity/EntityRegistry.luau`. This defines the "Brain's Body".
 
 ```lua
--- Quick Start registry example:
--- Define an entity template; Orchestrator compiles it into shared.Entity.SpinningPartEntity.
 return {
     SpinningPartEntity = {
         Name = "SpinningPartEntity",
         Schema = {
-            -- These will replicate from server to clients.
             IsSpinning = { Type = "boolean", Replicate = true },
             Speed = { Type = "number", Replicate = true },
-
-            -- Internal connection handle; must be declared if you assign to it.
-            _spinConn = { Type = "RBXScriptConnection" },
-        }
-    }
+        },
+    },
 }
 ```
+> [!NOTE]
+> `Replicate = true` means that when the server changes `Speed`, all players will immediately see the rotation speed change on their screens.
 
-## 2) Entity implementation
+---
 
-`ReplicatedStorage/Entity/SpinningPartEntity`:
+## 🛠️ Step 2: Implement the Entity Logic
+Create `ReplicatedStorage/Entity/SpinningPartEntity.luau`.
 
 ```lua
--- Quick Start entity implementation:
--- ApplyChanges runs on both layers; guard client-only visuals with RunService.
 local RunService = game:GetService("RunService")
-
-assert(shared.Entity and shared.Entity.SpinningPartEntity, "Call Orchestrator:RegisterComponents() before requiring SpinningPartEntity")
 local SpinningPartEntity = shared.Entity.SpinningPartEntity
 
+-- ApplyChanges runs whenever entity:UpdateEntity() is called.
+-- On the client, it handles the visual rotation.
 function SpinningPartEntity:ApplyChanges(changes)
-    -- In this example we only animate on the client.
     if not RunService:IsClient() then return end
-
-    if changes.IsSpinning == false and self._spinConn then
-        self._spinConn:Disconnect()
-        self._spinConn = nil
+    
+    -- Cleanup existing rotation if it's stopping
+    if changes.IsSpinning == false then
+        if self._conn then self._conn:Disconnect() end
         return
     end
 
-    if changes.IsSpinning == true and not self._spinConn then
-        self._spinConn = RunService.Heartbeat:Connect(function(dt)
-            local speed = self.Speed or 3
-            local part = self.Instance
-            if part and part:IsA("BasePart") then
-                part.CFrame = part.CFrame * CFrame.Angles(0, dt * speed, 0)
-            end
+    -- Start rotation loop
+    if self.IsSpinning == true then
+        self._conn = RunService.RenderStepped:Connect(function(dt)
+            local part = self.Instance -- self.Instance is automatically mapped
+            part.CFrame = part.CFrame * CFrame.Angles(0, dt * self.Speed, 0)
         end)
-        self:Manage(self._spinConn)
+        self:Manage(self._conn) -- Managed items are auto-cleaned on Destroy
     end
-end
-
-function SpinningPartEntity:SetSpinning(isSpinning: boolean, speed: number)
-    -- Server-side helper: set schema keys, then commit.
-    self.IsSpinning = isSpinning
-    self.Speed = speed
-    return self:UpdateEntity()
 end
 
 return SpinningPartEntity
 ```
 
-## 3) StateMachineRegistry
+---
 
-`ReplicatedStorage/StateMachine/StateMachineRegistry`:
+## 🧠 Step 3: Create the StateMachine Registry
+Create `ReplicatedStorage/StateMachine/StateMachineRegistry.luau`. This defines the "Brain".
 
 ```lua
--- Quick Start StateMachine registry example:
--- Defines the StateMachine template compiled into shared.StateMachine.SpinJob.
 return {
-    SpinJob = {
-        className = "SpinJob",
-        validStates = { "Idle", "Spin" },
-        terminalStates = { },
-        context = { },
-        Priority = 10,
-    }
+    SpinAI = {
+        className = "SpinAI",
+        validStates = { "Idle", "Spinning" },
+        Priority = 5, -- Runs every 5 frames (Medium priority)
+    },
 }
 ```
 
-## 4) StateMachine implementation
+---
 
-`ReplicatedStorage/StateMachine/SpinJob`:
+## 🕹️ Step 4: Implement the AI Logic
+Create `ReplicatedStorage/StateMachine/SpinAI.luau`.
 
 ```lua
--- Quick Start StateMachine implementation:
--- RegisterStates is where you define your named states and transitions.
-assert(shared.StateMachine and shared.StateMachine.SpinJob, "Call Orchestrator:RegisterComponents() before requiring SpinJob")
-local SpinJob = shared.StateMachine.SpinJob
+local SpinAI = shared.StateMachine.SpinAI
 
-function SpinJob:RegisterStates()
+function SpinAI:RegisterStates()
     self:AddState("Idle", function(fsm)
-        -- Drive the entity (body) from the FSM (brain).
-        fsm.Entity:SetSpinning(false, 0)
-        fsm.WaitSpan = 1
-        fsm.State = "Spin"
-    end, { "Spin" })
+        fsm.Entity.IsSpinning = false
+        fsm.Entity:UpdateEntity()
+        
+        fsm.WaitSpan = 2 -- Wait 2 seconds
+        fsm.State = "Spinning" -- Transition
+    end)
 
-    self:AddState("Spin", function(fsm)
-        fsm.Entity:SetSpinning(true, 6)
-        fsm.WaitSpan = 2
+    self:AddState("Spinning", function(fsm)
+        fsm.Entity.IsSpinning = true
+        fsm.Entity.Speed = 5
+        fsm.Entity:UpdateEntity()
+        
+        fsm.WaitSpan = 5 -- Spin for 5 seconds
         fsm.State = "Idle"
-    end, { "Idle" })
+    end)
 end
 
-return SpinJob
+return SpinAI
 ```
 
-## 5) Server bootstrap
+---
 
-`ServerScriptService/Bootstrap.server.lua`:
+## 🚀 Step 5: Spawn the Agent
+In a Server Script, after initialization:
 
 ```lua
--- Quick Start (server) bootstrap example:
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local SharedModules = ReplicatedStorage:WaitForChild("SharedModules")
+local Orchestrator = shared.FSM.Orchestrator
 
-local Orchestrator = require(SharedModules:WaitForChild("Orchestrator"))
-Orchestrator:RegisterComponents()
+-- 1. Create the physical part
+local part = Instance.new("Part")
+part.Parent = workspace
 
--- Attach implementations (must happen AFTER RegisterComponents)
-require(ReplicatedStorage:WaitForChild("Entity"):WaitForChild("SpinningPartEntity"))
-require(ReplicatedStorage:WaitForChild("StateMachine"):WaitForChild("SpinJob"))
-
-shared.FSM.Scheduler:Start()
-
-local part = workspace:WaitForChild("SpinPart")
-
+-- 2. Create the Body (Entity)
 local entity = Orchestrator.CreateEntity({
     EntityClass = "SpinningPartEntity",
-    EntityId = "SpinPart",
-    Context = { Instance = part },
+    Context = { Instance = part }
 })
 
-local fsm = Orchestrator.CreateStateMachine({
-    StateMachineClass = "SpinJob",
-    StateMachineId = "SpinJob_01",
-    Context = { Entity = entity },
+-- 3. Create the Brain (StateMachine)
+local brain = Orchestrator.CreateStateMachine({
+    StateMachineClass = "SpinAI",
+    Context = { Entity = entity } -- Link them via Context
 })
 
-fsm:Start({ State = "Idle" })
+-- 4. Start the logic
+brain:Start({ State = "Idle" })
 ```
 
-## 6) Client bootstrap
+---
 
-`StarterPlayerScripts/Bootstrap.client.lua`:
+## 🎯 Result
+You now have a part that spins for 5 seconds, stops for 2 seconds, and repeats.
+- The **Server** handles the state transitions.
+- The **Network** handles the property sync.
+- The **Client** handles the smooth 60FPS rotation.
 
-```lua
--- Quick Start (client) bootstrap example:
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local SharedModules = ReplicatedStorage:WaitForChild("SharedModules")
-
-local Orchestrator = require(SharedModules:WaitForChild("Orchestrator"))
-Orchestrator:RegisterComponents()
-
--- Attach client visual behavior
-require(ReplicatedStorage:WaitForChild("Entity"):WaitForChild("SpinningPartEntity"))
-```
+> [!TIP]
+> Try changing `fsm.Entity.Speed = 10` in the AI code. You don't need to write any networking code; the framework handles it!

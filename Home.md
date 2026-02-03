@@ -1,48 +1,51 @@
-# FiniteStateMachine
+# Welcome to RBXStateMachine
 
-**FiniteStateMachine** is a modular, object-oriented framework for building and orchestrating gameplay logic in Roblox.
+**RBXStateMachine** is not just an FSM library; it is a full-stack architectural framework for Roblox. It is designed to solve the complexity of large-scale gameplay logic by enforcing a strict separation between **Decision Making** (The Brain), **Data Representation** (The Body), and **Execution Timing** (The Pulse).
 
-`BaseStateMachine` is one component of this project (the FSM/HFSM engine). The repo also includes `BaseEntity` (schema + replication-friendly entity pattern), `Scheduler` (frame-budgeted task dispatch), `Logger`, and `Orchestrator` (registry/factory + replication + service remotes).
+---
 
-## Quick links
+## 🏛️ The Philosophy of Separation
 
-- [Getting Started](Getting-Started.md)
-- [Registration Guide (Entities & StateMachines)](Registration-Guide.md)
-- [Quick Start](Quick-Start.md)
-- [Architecture](Architecture.md)
-- [API Reference (Cheatsheet)](API-Reference.md)
-- [Tests](Tests.md)
+Most Roblox projects suffer from "Mega-Scripts" where input, logic, visuals, and networking are all entangled. RBXStateMachine solves this through three core paradigms:
 
-## Core Features
+### 1. The Brain (BaseStateMachine)
+The Brain handles **decisions**. It doesn't care how a door moves; it only care *that* it is opening. It transitions through states like `Idle`, `Opening`, `Open`, and `Closing`.
+*   [Learn more about StateMachines →](API-BaseStateMachine)
 
-- **Centralized Loop**: Efficiently manages multiple FSMs using a single `Heartbeat` connection with customizable priority levels (Time-Slicing).
-- **Hierarchical FSM (HFSM)**: Natively supports nesting FSMs within states to handle complex logic layers.
-- **Resource Tracking**: Automatic cleanup of Instances, Connections, and functions via the `Manage` method.
-- **Flexible States**: Supports both simple function-based states (closures) and complex object-oriented states.
-- **Context Sharing**: Seamlessly share data between states and sub-machines via a unified `Context` table.
+### 2. The Body (BaseEntity)
+The Body handles **mechanics**. It wraps a physical Roblox `Instance`. When the Brain says "Open", the Body executes the tween, plays the sound, and updates the schema.
+*   [Learn more about Entities →](API-BaseEntity)
 
-## Architecture: The 4 Pillars
+### 3. The Pulse (Scheduler)
+The Pulse handles **performance**. In a game with 500 NPCs, running logic for every NPC every frame will cause lag. The Scheduler "slices" time, ensuring that only a small portion of logic runs per frame, keeping your FPS stable.
+*   [Learn more about the Scheduler →](API-Scheduler)
 
-| Component | Layer | Role | Analog |
-| :--- | :--- | :--- | :--- |
-| **Orchestrator** | Service | Global Registry & Lifecycle Manager | The Nervous System |
-| **BaseStateMachine** | Logic | Behavioral flow and decision making | The Brain |
-| **BaseEntity** | Data | State authority and Instance proxy | The Body |
-| **Scheduler** | Timing | Async execution and frame budgeting | The Pulse |
+---
 
-## Typical startup (server)
+## 🌟 Key Features
 
-```lua
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Orchestrator = require(ReplicatedStorage:WaitForChild("SharedModules"):WaitForChild("Orchestrator"))
+*   **⚡ Frame-Budgeted Execution**: Never drop a frame again. The Scheduler ensures your logic stays within a millisecond budget.
+*   **🔗 Hierarchical FSM (HFSM)**: Nest complex states within states (e.g., a `Combat` state that contains `Melee` and `Ranged` sub-states).
+*   **📡 Built-in Replication**: Mark a schema field as `Replicate = true`, and the framework handles the networking for you.
+*   **💾 Infinite Persistence**: Save entity states to DataStores with one line of configuration.
+*   **🌳 Functional Behavior Trees**: A lightweight, composable alternative for complex AI decision nodes.
 
--- Compiles registries into shared.Entity.* and shared.StateMachine.*
-Orchestrator:RegisterComponents()
+---
 
--- Attach behavior modules (optional, but recommended)
-require(ReplicatedStorage:WaitForChild("Entity"):WaitForChild("DoorEntity"))
-require(ReplicatedStorage:WaitForChild("StateMachine"):WaitForChild("DoorJob"))
+## 🚦 How to Navigate the Docs
 
--- Starts the global frame-budgeted task scheduler
-shared.FSM.Scheduler:Start()
-```
+If you are new here, follow this path:
+
+1.  **[Installation Guide](Getting-Started)**: Set up the folder structure.
+2.  **[5-Minute Quick Start](Quick-Start)**: Build your first "Spinning Part" agent.
+3.  **[System Architecture](Architecture)**: Understand the "4 Pillars" and how they talk to each other.
+4.  **[API Reference](API-Reference)**: Use this as your daily cheatsheet once you're comfortable.
+
+> [!TIP]
+> This framework is "Opinionated". It assumes you want a professional, server-authoritative structure. If you are building a simple hobby project, some of these concepts may feel like "over-engineering"—but for production-ready games, they are your best friend.
+
+---
+
+## 🤝 Community & Support
+
+RBXStateMachine is built for developers who care about **maintainability** and **performance**. If you find a bug or have a suggestion, please check the [Testing](Tests) page to see how we validate our code.

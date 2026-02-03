@@ -1,74 +1,79 @@
-# Tests
+# Testing & Validation
 
-This project includes a lightweight in-game test harness.
+The stability of RBXStateMachine is maintained through a rigorous suite of unit and integration tests. We use a **Spec-style** testing pattern.
 
-## FSM Test Suite
+---
 
-This folder contains the automated test suites for the FiniteStateMachine library.
+## 🏗️ Testing Environment
 
-## How tests are discovered
+To run tests, you must have the following tools installed:
+1.  **Rojo**: For syncing the codebase into Roblox.
+2.  **TestEZ**: The standard Roblox testing framework.
 
-- Any `ModuleScript` named `Test_*` is treated as a test suite.
-- Server runner executes all suites **except** names containing `_Client`.
-- Client runner executes only suites with `_Client` in the name.
-- Discovery is **recursive** (subfolders are allowed).
+---
 
-Suggested grouping (optional):
-- `Integration/`: suites that touch multiple modules and/or Roblox services.
-- `Unit/`: small, fast suites that focus on a single module.
-- `E2E/`: end-to-end suites that exercise server/client wiring.
+## 🧪 Running the Tests
 
-Entry points:
-- `Tests.server.luau` (server runner)
-- `Tests.client.luau` (client runner)
-
-## Test runner behavior
-
-The shared runner (`TestRunner.luau`) executes suites in stable alphabetical order and creates an isolated runtime folder (`__TestRuntime`) under the Tests folder for the duration of the run.
-
-That runtime folder contains cloned copies of:
-- `Fixtures/`
-- `Mocks/`
-- `TestBase.luau`
-- `TestUtils.luau`
-
-Each test suite is cloned into `__TestRuntime` before it is required. This keeps relative requires working and avoids polluting the original test modules.
-
-## Writing a new test suite
-
-Template:
-
-- File name: `Test_<Area>.luau` (or `Test_<Area>_Client.luau` for client-only suites)
-- Export: a table containing a `Run()` function.
-- Use `TestBase` assertions:
-  - `t:Assert(condition, message)`
-  - `t:AssertEquals(actual, expected, message?)`
-  - `t:SkipTest(reason)` for environment-dependent cases.
-
-Placement:
-- Put unit suites under `Unit/`.
-- Put integration suites under `Integration/`.
-- Put end-to-end suites under `E2E/`.
-
-Most tests use this pattern to access `TestBase` when run via the runner:
-
+Tests are located in the `tests/` directory. To run them in a live session:
 ```lua
-local TestBase = require(script:FindFirstChild("TestBase") :: any)
+local TestEZ = require(ReplicatedStorage.Packages.TestEZ)
+TestEZ.TestBootstrap:run({ workspace.FSM.tests })
 ```
 
-## Fixtures
+### What we test:
+*   **Logical Consistency**: Ensuring `ChangeState` doesn't skip `OnLeave` methods.
+*   **Replication Accuracy**: Validating that only `Replicate = true` fields arrive on clients.
+*   **Persistence Integrity**: Checking that serializing and deserializing returns identical data.
+*   **Performance Stability**: Stress-testing the Scheduler with 1,000+ simultaneous tasks.
 
-The `Fixtures/` folder contains Rojo-friendly dummy registries and subclasses used for compilation/discovery/replication tests.
-Use the installer:
+---
+
+## 📝 Writing a New Test (Spec Pattern)
+
+A spec file (e.g., `BaseEntity.spec.luau`) describes the **Expected Behavior** of a component.
 
 ```lua
-local Fixtures = require(script.Parent:WaitForChild("Fixtures"):WaitForChild("Setup") :: any)
-local install = Fixtures.Install()
-if not install.Ok then
-    t:SkipTest("fixtures unavailable")
+return function()
+    local BaseEntity = require(script.Parent.BaseEntity)
+
+    describe("Initialization", function()
+        it("should assign a unique ID if none is provided", function()
+            local entity = BaseEntity.new({ Name = "Test" })
+            expect(entity.Id).to.be.ok()
+            expect(#entity.Id).to.be.at.least(10)
+        end)
+    end)
+
+    describe("Property Guards", function()
+        it("should throw an error when setting a non-schema property", function()
+            local entity = BaseEntity.new({ 
+                Name = "Test", 
+                Schema = { Health = { Type = "number" } } 
+            })
+            
+            expect(function()
+                entity.Mana = 100 -- Not in schema
+            end).to.throw()
+        end)
+    end)
 end
 ```
 
-## Notes on validation
+---
 
-Some static analyzers do not understand Roblox-style dynamic `require(...)` (e.g. `require(game:FindFirstChild(...))`). The source of truth is Studio runtime execution.
+## 🛠️ Validation Best Practices
+
+1.  **Isolation**: Use a fresh `Orchestrator` instance for every test file.
+2.  **Mocking**: Use "Mock DataStores" when testing persistence to avoid hitting live Roblox throttles.
+3.  **Edge Case Testing**: Always test what happens when:
+    *   An Entity is destroyed mid-transition.
+    *   A Scheduler task errors.
+    *   A DataStore save fails (triggers the retry logic).
+
+---
+
+## 📈 Current Coverage Status
+We aim for **100% logic coverage**. Currently, every core method in the Orchestrator, BaseEntity, and BaseStateMachine has a corresponding spec test.
+
+> [!TIP]
+> Use the [API Completeness Checklist](API-Completeness-Checklist) to see which modules are currently under-documented or need more test coverage.

@@ -1,76 +1,87 @@
 # Getting Started
 
-This page describes the recommended Roblox project layout and the startup sequence.
+Setting up RBXStateMachine correctly is the most important step. Because the framework uses a **Factory Pattern**, it relies on a specific folder hierarchy to "discover" your code.
 
-## Installation & Project Layout
+---
 
-This repo is written for Roblox and is designed around a **Factory + Registry** workflow.
+## 📂 1. Directory Structure
 
-At runtime, `Orchestrator:RegisterComponents()`:
+You must create these folders in `ReplicatedStorage`. The names must be exact for the automatic registration to work.
 
-1.  **Shared Initialization**: Creates `shared.FSM` and injects Logger, Signal, and Scheduler.
-2.  **Factory Compilation**: Compiles registry definitions into classes.
-3.  **Namespace Exposure**: Exposes classes in `shared.Entity` and `shared.StateMachine`.
-
-> [!IMPORTANT]
-> The Factory expects a specific folder structure in `ReplicatedStorage`. Ensure your folders are named exactly as shown below.
-
-### Minimal Roblox hierarchy (recommended)
-
-- `ReplicatedStorage/SharedModules`
-    - `Orchestrator` (ModuleScript **with children**, taken from this repo’s `FSM/Orchestrator` folder)
-- `ReplicatedStorage/Entity`
-    - `EntityRegistry` (ModuleScript, returns a table)
-    - `DoorEntity` (optional ModuleScript, attaches behavior to the compiled class)
-    - `SpinningPartEntity` (optional ModuleScript, attaches behavior)
-- `ReplicatedStorage/StateMachine`
-    - `StateMachineRegistry` (ModuleScript, returns a table)
-    - `DoorJob` (optional ModuleScript, attaches behavior)
-    - `SpinJob` (optional ModuleScript, attaches behavior)
-
-Notes:
-
-- Folder names are **singular** (`Entity` / `StateMachine`) because the bundled Factory looks up `ReplicatedStorage:FindFirstChild("Entity")` and `ReplicatedStorage:FindFirstChild("StateMachine")`.
-- Your `*Registry` modules are the **source of truth** for class definitions.
-- The optional `DoorEntity` / `DoorJob` modules are where you attach methods like `ApplyChanges()` and `RegisterStates()`.
-
-### Shared globals created by `RegisterComponents`
-
-- `shared.Entity`: map of Entity classes by module name
-- `shared.StateMachine`: map of StateMachine classes by module name
-- `shared.Logger`: logger *module* used by core modules (use `shared.Logger.new({ Name = "..." })` to create instances)
-- `shared.FSM.Scheduler`: Scheduler *instance* created by `RegisterComponents()`
-- `shared.BehaviorTree`: BehaviorTree *module* reference
-- `shared.Signal`: Signal *module* reference
-- `shared.FSM`: structured snapshot `{ Entities, StateMachines, Orchestrator, Scheduler, BehaviorTree, Logger, Settings, History }`
-
-`RegisterComponents()` creates a scheduler instance for you. A typical setup is:
-
-```lua
-Orchestrator:RegisterComponents()
-
--- FrameBudget is seconds per Step; 0.005 = 5ms.
-shared.FSM.Scheduler.Settings.FrameBudget = 0.005
-shared.FSM.Scheduler:Start()
-
--- Optional: expose the admin-gated ServiceManager API (server-only).
-shared.FSM.Scheduler:ExposeAPI() -- optional (server-only; admin-gate)
+```text
+ReplicatedStorage
+└── FSM_Components (or any folder)
+    ├── Entity
+    │   ├── EntityRegistry.luau      <-- Data Definitions
+    │   └── DoorEntity.luau          <-- Behavior Implementation
+    └── StateMachine
+        ├── StateMachineRegistry.luau <-- Logic Definitions
+        └── DoorAI.luau               <-- State Implementation
 ```
 
-### Remotes created by Orchestrator
+---
 
-Orchestrator creates the following remotes in `ReplicatedStorage` (server creates them; client `WaitForChild`s them):
+## 🚀 2. The Bootstrapping Script
 
-- `ServiceManagerRemote` (`RemoteFunction`): request/response for sync, console commands, and management actions
-- `ServiceManagerEvent` (`RemoteEvent`): server-to-client notifications (entity created, state changes, etc.)
-- `EntityUpdateRemote` (`RemoteEvent`): server-to-client entity replication updates
-- `EntityCommandRemote` (`RemoteEvent`): client-to-server command bus
+You need a script on both the **Server** and **Client** to initialize the framework.
 
-Important: this framework's built-in networking is **observability + server→client replication**. It also includes a **Command Pattern** for client→server input; see the Orchestrator section for `SendCommand` and `RegisterCommandHandler`.
+### Server Bootstrap (`ServerScriptService/InitializeFSM.server.luau`)
+```lua
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local FSM = require(ReplicatedStorage.Packages.RBXStateMachine)
 
-### Terminology
+-- 1. Configuration (Optional)
+FSM.Settings.FrameBudget = 0.005 -- 5ms budget for server logic
 
-This project uses “StateMachine” as the runtime core class. Some gameplay code calls these “Jobs” (e.g. `DoorJob`).
+-- 2. Registration
+-- This scans the folders defined in your Registry modules
+FSM.Orchestrator:RegisterComponents()
 
-- **Registration**: the current implementation compiles definitions from `ReplicatedStorage/Entity/EntityRegistry` and `ReplicatedStorage/StateMachine/StateMachineRegistry`.
-- **Naming**: treat “Jobs” as a naming convention only; registration is driven by the registry tables.
+-- 3. Public API
+-- Starts the networking layer so clients can see entities
+FSM.Orchestrator:StartServiceManagerAPI()
+
+print("✅ FSM Framework Initialized on Server")
+```
+
+### Client Bootstrap (`StarterPlayerScripts/ClientFSM.client.luau`)
+```lua
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local FSM = require(ReplicatedStorage.Packages.RBXStateMachine)
+
+-- Clients MUST register components to know how to build entity proxies
+FSM.Orchestrator:RegisterComponents()
+
+-- Connects listeners for replication
+FSM.Orchestrator:InitClientListeners()
+
+print("✅ FSM Framework Initialized on Client")
+```
+
+---
+
+## 🏗️ 3. Understanding the "Factory + Registry" Workflow
+
+The framework separates your code into two files per component. This might seem like more work, but it ensures your data definitions are clean and your logic is modular.
+
+### The Registry (The Contract)
+This is a standard Lua table returned by a module. It defines **what** exists.
+- **Entities**: Definies names, schemas (properties), replication rules, and persistence.
+- **StateMachines**: Defines names, valid states, priority, and default context.
+
+### The Implementation (The Action)
+This is where you write your methods (`ApplyChanges`, `RegisterStates`, etc.).
+- The Factory **compiles** the Registry first.
+- It then **requires** your Implementation module.
+- Your module attaches its functions to the compiled class table.
+
+> [!WARNING]
+> **Circular Dependencies**: Never `require` an implementation module from another implementation module at the top level. Use `shared.Entity.*` inside your functions instead.
+
+---
+
+## 🛠️ Next Steps
+
+Ready to build something?
+- Check out the **[Quick Start Guide](Quick-Start)** to build a spinning part in under 5 minutes.
+- Learn about **[Mastering Entities](API-BaseEntity)** to understand how to sync data to players.
