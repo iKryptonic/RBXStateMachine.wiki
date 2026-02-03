@@ -15,3 +15,24 @@ The Orchestrator uses Factory to compile registry definitions into runtime-frien
 | `Get` | `(typeName: string, name: string): any` | Returns a compiled class table or throws. |
 | `GetAll` | `(typeName: string): any` | Returns the compiled class table map (do not mutate). |
 | `LoadSubclasses` | `(): ()` | Requires any ModuleScripts found alongside registries (implementation modules). |
+---
+
+## Use Cases
+
+### ✅ Best Use Cases
+*   **Development Tools**: Building admin panels or debug UIs that list all registered classes.
+*   **Dynamic Loading**: Runtime class discovery for plugin systems.
+*   **Testing Infrastructure**: Validating that all expected classes were registered.
+*   **Code Generation**: Building meta-programming tools that inspect the registry.
+
+### 💡 Suggested Use Cases
+*   **Documentation Generation**: Automatically generating API docs from registries.
+*   **Migration Tools**: Building scripts to upgrade registry definitions.
+*   **Validation**: Checking registry completeness and consistency.
+
+### ❌ Poor Use Cases
+*   **Runtime Entity Creation**: Use `Orchestrator.CreateEntity()` instead of Factory.Get().
+*   **Modifying Classes**: Mutating returned class tables (breaks shared definitions).
+*   **Before Registration**: Calling Factory methods before RegisterComponents() completes.
+*   **Production Logic**: Using Factory in normal gameplay code (abstraction leak).
+*   **Client Authority**: Relying on client-side factory calls for game logic.

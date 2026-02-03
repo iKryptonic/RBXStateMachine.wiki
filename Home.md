@@ -34,15 +34,89 @@ The Pulse handles **performance**. In a game with 500 NPCs, running logic for ev
 
 ## 🚦 How to Navigate the Docs
 
-If you are new here, follow this path:
+### 🔰 Beginner Path (New to framework or game architecture)
 
-1.  **[Installation Guide](Getting-Started)**: Set up the folder structure.
-2.  **[5-Minute Quick Start](Quick-Start)**: Build your first "Spinning Part" agent.
-3.  **[System Architecture](Architecture)**: Understand the "4 Pillars" and how they talk to each other.
-4.  **[API Reference](API-Reference)**: Use this as your daily cheatsheet once you're comfortable.
+**Estimated time**: 4-6 hours
+
+1.  **[Installation Guide](Getting-Started)**: Set up the folder structure and bootstrap code
+2.  **[5-Minute Quick Start](Quick-Start)**: Build your first "Spinning Part" agent
+3.  **[Registration Guide](Registration-Guide)**: Learn how to define entities and state machines
+4.  **Practice**: Build a simple door with open/close states
+5.  **[BaseEntity API](API-BaseEntity)**: Understand entity data management
+6.  **[BaseStateMachine API](API-BaseStateMachine)**: Understand state transitions
+
+**Goal**: By the end, you should be able to create simple entities with basic state machines.
+
+---
+
+### 💡 Intermediate Path (Familiar with basics, ready for production)
+
+**Estimated time**: 8-12 hours
+
+1.  **[System Architecture](Architecture)**: Deep dive into the "4 Pillars" and runtime flow
+2.  **[EntityPersistence API](API-EntityPersistence)**: Add save/load to your entities
+3.  **[Scheduler API](API-Scheduler)**: Optimize performance with frame budgeting
+4.  **[BehaviorTree API](API-BehaviorTree)**: Build complex AI decision trees
+5.  **Practice**: Build an NPC with patrol/chase/attack states and persistence
+6.  **[Signal API](API-Signal)**: Implement event-driven communication
+7.  **[Tests](Tests)**: Write tests for your custom components
+
+**Goal**: Build production-ready NPCs and game systems with persistence and performance optimization.
+
+---
+
+### 🎓 Expert Path (Mastering the framework)
+
+**Estimated time**: 15-20 hours
+
+1.  **[API Reference](API-Reference)**: Complete API cheatsheet for daily use
+2.  **[Settings & Configuration](API-Settings)**: Fine-tune framework behavior
+3.  **[Types](API-Types)**: Full TypeScript-style type definitions for strict mode
+4.  **Read the source code**: Study FSM folder structure for internals
+5.  **[Testing](Tests)**: Study the test suite to understand edge cases
+6.  **Build extensions**: Custom factory loaders, pooling systems, A* integration
+7.  **Contribute**: Submit improvements to the framework
+
+**Goal**: Become a framework expert and contributor.
+
+---
+
+### 📋 Quick Reference (For experienced users)
+
+Jump directly to what you need:
+
+| Need | Go To |
+|------|-------|
+| Method signatures | [API Reference](API-Reference) |
+| Use case examples | Any API page (BaseEntity, BaseStateMachine, etc.) |
+| Configuration options | [Settings](API-Settings) |
+| Troubleshooting | [Architecture](Architecture#troubleshooting) or [Tests](Tests#troubleshooting-tests) |
+| Migration guides | [EntityPersistence - Versioning](API-EntityPersistence#data-versioning--migration-strategy) |
+| Performance tuning | [Scheduler API](API-Scheduler) + [Architecture - Scheduler](Architecture#4-scheduler-the-pulse) |
+
+---
 
 > [!TIP]
 > This framework is "Opinionated". It assumes you want a professional, server-authoritative structure. If you are building a simple hobby project, some of these concepts may feel like "over-engineering"—but for production-ready games, they are your best friend.
+
+<details>
+<summary>❓ <b>Should I use this framework for my project?</b></summary>
+
+**✅ Use RBXStateMachine if**:
+- Building a multiplayer game with server authority
+- Need persistent player/entity data (save systems)
+- Have complex AI or game state logic
+- Working with a team (enforced patterns prevent spaghetti code)
+- Performance is critical (100+ NPCs, large server populations)
+
+**❌ Consider alternatives if**:
+- Building a single-player showcase or art project
+- Prototyping a quick game jam entry (< 1 week dev time)
+- Only need simple if/else logic (no complex states)
+- Team is unfamiliar with architectural patterns and unwilling to learn
+
+**Middle ground**: Start with the framework for learning, then decide if it fits your project after completing the Quick Start.
+</details>
 
 ---
 
