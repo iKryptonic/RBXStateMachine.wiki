@@ -25,6 +25,9 @@
 
 ### 🛠️ Reference
 *   [API Type Definitions](API-Types)
+*   [Best Practices & Patterns](Best-Practices)
+*   [Debugging & Logging](Debugging)
+*   [Data Versioning & Migrations](Versioning)
 *   [Testing & Validation](Tests)
 *   [API Completeness Checklist](API-Completeness-Checklist)
 *   [Settings & Configuration](API-Settings)

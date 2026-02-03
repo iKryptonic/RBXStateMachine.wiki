@@ -1,36 +1,34 @@
 # API Completeness Checklist
 
-Use this page to track the documentation status of each module. If a checkbox is unchecked, it means the module has received logic updates that are not yet reflected in the "Extreme Verbosity" documentation pass.
+Maintenance tracker for documentation parity.
 
 ---
 
 ## 🏛️ The 4 Pillars
-- [x] **Orchestrator**: [API-Orchestrator](API-Orchestrator) (Full networking/pooling audit done)
-- [x] **BaseStateMachine**: [API-BaseStateMachine](API-BaseStateMachine) (WaitSpan/Sub-Machine audit done)
-- [x] **BaseEntity**: [API-BaseEntity](API-BaseEntity) (Transaction/Locking audit done)
-- [x] **Scheduler**: [API-Scheduler](API-Scheduler) (Aging/Heap audit done)
+- [x] **Orchestrator**: [Audited - All network methods & params included]
+- [x] **BaseStateMachine**: [Audited - WaitSpan & Sub-Machines included]
+- [x] **BaseEntity**: [Audited - Locking & Transactions included]
+- [x] **Scheduler**: [Audited - Aging & Heap included]
 
 ---
 
 ## 🔧 Sub-Systems
-- [x] **Signal**: [API-Signal](API-Signal)
-- [x] **BehaviorTree**: [API-BehaviorTree](API-BehaviorTree)
-- [x] **DataStoreHandler**: [API-DataStoreHandler](API-DataStoreHandler)
-- [x] **EntityPersistence**: [API-EntityPersistence](API-EntityPersistence)
-- [x] **Settings**: [API-Settings](API-Settings)
-- [x] **Types**: [API-Types](API-Types)
+- [x] **Signal**
+- [x] **BehaviorTree**
+- [x] **DataStoreHandler**
+- [x] **EntityPersistence**
+- [x] **Settings**
+- [x] **Types**
 
 ---
 
-## 🚀 Guides & Tutorials
-- [x] **Architecture**: Detailed lifecycle walkthrough.
-- [x] **Getting Started**: Folder structure and bootstrap.
-- [x] **Quick Start**: Annotated "Spinning Part" demo.
-- [x] **Registration**: Registry-Implementation split guide.
-
----
-
-## 🛠️ Infrastructure
-- [x] **Testing**: Spec pattern and TestEZ guide.
-- [x] **Sidebar**: Categorized navigation.
-- [x] **Footer**: Multi-page navigation.
+## 🚀 Guides
+- [x] **Architecture**
+- [x] **Getting Started**
+- [x] **Quick Start**
+- [x] **Registration**
+- [x] **Best Practices**
+- [x] **Debugging**
+- [x] **Versioning**
+- [x] **Testing**
+- [x] **Sidebar**

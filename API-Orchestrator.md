@@ -1,94 +1,119 @@
 # API: Orchestrator
 
-The **Orchestrator** is the central nervous system of the framework. It manages the registry, handles networking, and acts as the factory for all dynamic objects.
+The **Orchestrator** is the microkernel of the framework. It manages the lifecycle of all entities and state machines, facilitates networking between client and server, and provides a global event bus for decoupling modules.
 
 ---
 
-## 🛠️ The Discovery & Registration Process
+## 🏗️ Creation & Lifecycle
 
-The most complex "block of code" in the Orchestrator is `RegisterComponents()`. Understanding this is key to using the framework's automatic discovery features.
-
-### The Registration Lifecycle:
-1.  **Scanning**: The Orchestrator looks for `EntityRegistry` and `StateMachineRegistry` modules in your project.
-2.  **Compilation**: It reads the data tables and uses the `Factory` to create "Class Proxies".
-3.  **Inheritance Linking**: It ensures every Entity inherits from `BaseEntity` and every StateMachine from `BaseStateMachine`.
-4.  **Shadow Loading**: It looks for implementation modules (the ones where you write your logic) and "injects" them into the compiled classes.
-5.  **Global Injection**: Finally, it populates `shared.Entity` and `shared.StateMachine` so you can access your classes from anywhere.
-
----
-
-## 🔧 Instance Management
+### `RegisterComponents()`
+*   **Layer**: Shared (Server & Client)
+*   **Summary**: Bootstraps the framework. Scans the file system for `EntityRegistry` and `StateMachineRegistry` modules, compiles them into class proxies, and injects implementation modules into `shared.Entity` and `shared.StateMachine`.
+*   **Return**: `void`
 
 ### `CreateEntity(params)`
-Creates a new `BaseEntity` instance.
-*   **Edge Case: ID Collisions**: If you provide a `EntityId` that already exists, the Orchestrator will return the **existing** entity instead of creating a new one. This acts as a "GetOrCreate" pattern.
-*   **Registration Enforcement**: You cannot create an entity for a class that hasn't been registered.
+*   **Layer**: Shared
+*   **Summary**: Spawns a new `BaseEntity` or retrieves an existing one.
+*   **Parameters**:
+    *   `EntityClass` (any): The name (string) or the class table of the entity to spawn.
+    *   `EntityId` (string): Unique identifier. If nil, a GUID is generated. If its an existing ID, the existing entity is returned.
+    *   `Context` (table?): Initial data to store in the entity proxy. Must contain `Instance` (Roblox Object).
+    *   `Persistent` (boolean?): If true, the entity will automatically load/save state to a DataStore.
+    *   `PersistenceKey` (string?): Custom key for the database. Defaults to `EntityId`.
+*   **Return**: `Entity?`
 
 ### `CreateStateMachine(params)`
-Creates a new `BaseStateMachine` instance.
-*   **Context Linking**: It is best practice to pass the `Entity` into the `Context` of the StateMachine during creation.
+*   **Layer**: Shared
+*   **Summary**: Spawns a new `BaseStateMachine`.
+*   **Parameters**:
+    *   `StateMachineClass` (any): The name (string) or the class table of the FSM to spawn.
+    *   `StateMachineId` (string): Unique identifier.
+    *   `Context` (table?): Data passed into the FSM. Best practice is to include the target `Entity`.
+*   **Return**: `StateMachine?`
 
 ---
 
-## 📡 Networking & Replication
+## 📡 Networking Methods (Client-Server)
 
-The Orchestrator implements a custom, high-performance networking protocol over a single `RemoteEvent`.
+### `RegisterCommandHandler(entityId, command, handler)`
+*   **Layer**: Server-Only
+*   **Summary**: Registers a callback for a specific command sent to an entity.
+*   **Parameters**:
+    *   `entityId` (string): The ID of the target entity.
+    *   `command` (string): The name of the command to listen for.
+    *   `handler` (function): Logic to run. Signature: `(Player, ...any) -> ()`.
 
-### 1. The Command Layer (Client → Server)
-Use `SendCommand` for fire-and-forget actions and `Request` for request-response patterns.
-*   **Security**: Only the Server can register a `CommandHandler`. If a client tries to fire a command that hasn't been registered on the server, the Orchestrator logs a warning and drops the packet.
+### `RegisterRequestHandler(requestName, handler)`
+*   **Layer**: Server-Only
+*   **Summary**: Registers a callback for a request/response (RemoteFunction) call.
+*   **Parameters**:
+    *   `requestName` (string): Unique identifier for this request type.
+    *   `handler` (function): Logic to run. Must return a value. Signature: `(Player, ...any) -> any`.
 
-### 2. The Replication Layer (Server → Client)
-The Orchestrator automatically listens to `StateUpdated` signals from every active entity.
-*   **Packet Batching**: The Orchestrator collects entity changes and sends them in batches to reduce overhead.
-*   **Delta Sync**: It only sends properties that have actually changed.
+### `SendCommand(entityId, command, ...)`
+*   **Layer**: Client-Only
+*   **Summary**: Sends a fire-and-forget command to an entity on the server.
+*   **Parameters**:
+    *   `entityId` (string): target entity.
+    *   `command` (string): command name.
+    *   `...` (any): Arguments to pass to the handler.
 
----
-
-## 🏊 Entity Pooling
-
-For systems like projectiles or visual effects, `DeleteEntity` can be expensive because it triggers Garbage Collection. Instead, use the **Pooling API**.
-
-1.  **`PoolEntity(id)`**:
-    *   Makes the entity `IsValid = false`.
-    *   Removes it from the active list.
-    *   Puts it into a `ClassName`-specific stack (pool).
-    *   Fires a signal to all clients to "hide" their local visuals.
-2.  **`GetPooledEntity(params)`**:
-    *   Checks the stack for an existing, inactive entity.
-    *   If found: **Clears its data**, updates its `Context`, and reactivates it.
-    *   If not found: Calls `CreateEntity` to spawn a fresh one.
-
-> [!TIP]
-> Use Pooling for any object that is created and destroyed more than once per minute. It significantly reduces memory fragmentation.
-
----
-
-## 📢 Event Bus (Decoupling)
-
-The Orchestrator provides a "Service Bus" pattern to allow decoupled modules to talk to each other without `require` chains.
-
-*   **`RegisterEventBus(name)`**: Creates a global Signal that any script can listen to.
-*   **`FireEventBus(name, ...)`**: Broadcasts data to all listeners.
-*   **`AwaitEventBus(name, timeout)`**: A yielding helper that waits for a bus to be created. This solves the "Race Condition" where a script tries to listen to a bus that hasn't been registered by the main bootstrap yet.
+### `Request(requestName, ...)`
+*   **Layer**: Client-Only
+*   **Summary**: Sends a yielding request to the server and returns the result.
+*   **Parameters**:
+    *   `requestName` (string): request id.
+    *   `...` (any): Arguments for the handler.
+*   **Return**: `any?` (The response from the server).
 
 ---
 
-## 📋 Full Method Reference
+## 🏊 Advanced Management
 
-| Method | Role | Layer | Edge Case Note |
-| :--- | :--- | :--- | :--- |
-| `RegisterComponents`| Initialization | Both | Must be called before any `Create*` calls. |
-| `GetEntity` | Discovery | Both | Returns `nil` if the entity is in the pool. |
-| `DeleteAllEntities` | Cleanup | Server | Does NOT trigger persistence saves by default. |
-| `RetryStateMachine` | Recovery | Server | Destroys the old machine but **clones the Context** to the new one. |
-| `SendCommand` | Input | Client | Will fail silently if the entity was destroyed mid-transit. |
+### `PoolEntity(entityId)`
+*   **Layer**: Shared
+*   **Summary**: Deactivates an entity and puts it into a class-specific object pool for reuse. This is highly recommended for frequently spawned objects (projectiles, temporary NPCs).
+*   **Effect**: Clears `CommandHandlers` for that ID and fires `OnEntityPooled` to clients.
+
+### `GetPooledEntity(params)`
+*   **Layer**: Shared
+*   **Summary**: Retrieves an inactive entity from the pool or creates a new one if the pool is empty.
+*   **Parameters**: (Same as `CreateEntity`)
+*   **Return**: `Entity?`
+
+### `SyncEntitiesFromServer()`
+*   **Layer**: Client-Only (Internal)
+*   **Summary**: Manually triggers a full snapshot request from the server to ensure local data parity.
 
 ---
 
-## 🔒 Internal Security
+## 📢 Global Event Bus (Decoupling)
 
-The Orchestrator's `ServiceManager` API is protected.
-*   Commands fired from clients are checked against the `CommandHandlers` table.
-*   If you attempt to `DeleteEntity(id)` from a client script, it will fail because the method is not exposed to the networking layer.
-*   Authoritative snapshots are only accepted from the Server ID.
+### `RegisterEventBus(name)`
+*   **Summary**: Creates a global Signal that acts as a message bus.
+*   **Return**: `Signal`
+
+### `FireEventBus(name, ...)`
+*   **Summary**: Broadcasts data to all listeners on the named bus.
+
+### `AwaitEventBus(name, timeout?)`
+*   **Summary**: Yields until the specified bus is registered. Prevents initialization race conditions.
+*   **Return**: `Signal?`
+
+---
+
+## 📋 Full Method Inventory
+
+| Method | Role | Params |
+| :--- | :--- | :--- |
+| `Sync` | Sync Logic | `(player: Player)` |
+| `GetEntity` | Discovery | `(id: string)` |
+| `GetStateMachine` | Discovery | `(id: string)` |
+| `DeleteEntity` | Cleanup | `(id: string)` |
+| `CancelStateMachine`| Cleanup | `(id: string)` |
+| `DeleteAllEntities` | Cleanup | `()` |
+| `CancelAll` | Cleanup | `()` |
+| `RetryStateMachine` | Recovery | `(id: string)` |
+
+> [!IMPORTANT]
+> **Networking Security**: The Orchestrator uses a single `RemoteEvent` and `RemoteFunction`. It automatically validates that the player sending a command has permissions (Admin check in Scheduler, Handler check in Orchestrator).

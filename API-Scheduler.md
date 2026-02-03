@@ -1,109 +1,64 @@
 # API: Scheduler
 
-The **Scheduler** is the "Pulse" of the framework. It is an advanced, frame-budgeted task manager designed to prevent "Lag Spikes" caused by heavy logic.
-
----
-
-## ⚡ The Budgeted Execution Model
-
-In a standard Roblox game, if you run a loop that takes 20ms, the game will drop below 60FPS (as 60FPS requires <16ms total per frame). The Scheduler prevents this by "slicing" your tasks.
-
-### The `Step()` Logic:
-1.  **Start Timer**: Records the start time of the frame.
-2.  **Pull Tasks**: Grabs tasks from a **Binary Heap** (sorted by Priority).
-3.  **Check Budget**: After every task, it calculates: `CurrentTime - StartTime`.
-4.  **Defer**: If the time spent exceeds the `FrameBudget` (default 2ms), it stops executing and puts remaining tasks back in the queue for the **next frame**.
-
----
-
-## ⚖️ Task Fairness & Aging
-
-A common problem with priority queues is **Starvation**: a high-priority task (Priority 1) runs so often that a low-priority task (Priority 30) never gets a chance.
-
-### The Aging Mechanism:
-The Scheduler solves this using a "Waiting Score":
-*   Every time a task is **deferred** (skipped due to budget), its internal "Age" counter increases.
-*   The actual execution order is determined by: `(Priority - Age)`.
-*   Eventually, a low-priority task will have aged so much that it effectively becomes "High Priority" for one frame, forcing it to run.
+The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures your game logic runs efficiently without overwhelming the CPU.
 
 ---
 
 ## 🔧 Core Methods
 
 ### `Schedule(params)`
-Adds a task to the queue.
-*   **TaskName**: Unique ID. If you schedule a task with an existing name, it will **overwrite** the old one.
-*   **TaskAction**: The function to run.
-*   **Priority**: Higher numbers = Lower priority (Standard FSM priorities apply).
-*   **IsRecurringTask**: If `true`, the task will re-add itself to the heap after finishing.
-*   **Event**: Which RunService event to bind to (e.g., `Heartbeat`, `Stepped`).
+*   **Summary**: Adds a task to the priority queue.
+*   **Parameters**:
+    *   `TaskName` (string): Unique identifier.
+    *   `TaskAction` (function): The code to run.
+    *   `TaskExecutionDelay` (number?): Wait time before first run.
+    *   `IsRecurringTask` (boolean?): If true, repeats after `Delay`.
+    *   `Priority` (number?): Execution importance (Higher = Higher Priority).
+    *   `Event` (string?): RunService event (Heartbeat, Stepped, RenderStepped).
+*   **Return**: `Task?`
+
+### `Deschedule(name)`
+*   **Summary**: Removes a pending task from the queue by its name.
 
 ### `ExecuteTask(taskOrName)`
-Runs a task **immediately**, bypassing the budget and the queue.
-> [!CAUTION]
-> Overusing `ExecuteTask` defeats the purpose of the Scheduler. Use it only for critical, time-sensitive logic like User Input handling.
+*   **Summary**: Runs a task **immediately and synchronously**, bypassing the frame budget. 
+*   **Warning**: Use only for high-priority user input or critical frame-start logic.
+
+---
+
+## ⚙️ Administration & Sync
+
+### `Initialize(settings?)`
+*   **Summary**: Configures the scheduler's [Performance Management](API-Settings#scheduler-settings).
 
 ### `GetSyncData()`
-Returns a complete snapshot of the scheduler's health, including:
-*   **TaskCount**: How many tasks are pending.
-*   **LastFrameStats**: How much budget was consumed in the previous frame.
-*   **History**: A list of recently completed tasks and their execution times.
+*   **Layer**: Server-Only
+*   **Summary**: Returns a serialized snapshot of all active tasks, history, and performance histograms for the [ServiceManager](API-Orchestrator).
+
+### `ExposeAPI()`
+*   **Layer**: Server-Only
+*   **Summary**: Creates the `SchedulerClientFunction` RemoteFunction and begins listening for authorized remote commands (e.g., from the Debug Console).
 
 ---
 
-## 🎚️ Strategy: Performance Tuning
+## 📊 Performance Tracking
 
-You can adjust the Scheduler's behavior at runtime to fit your game's needs.
+### `ResetTask(name)`
+*   **Summary**: Zeroes out the execution time and run count data for a specific task.
 
-```lua
-local Scheduler = shared.FSM.Scheduler
-
--- Increase budget on the Server (where we care less about FPS and more about throughput)
-Scheduler.Settings.FrameBudget = 0.005 -- 5ms
-
--- Enable/Disable aging
-Scheduler.Settings.EnableAging = true
-```
-
-### 📊 Understanding "Overruns"
-If a single task takes 10ms to run, the Scheduler **cannot split that task**. It will run the task, exceed the budget (2ms), and then stop. This is called an "Overrun".
-> [!TIP]
-> If you have a very heavy logic block, break it into smaller sub-tasks or use `task.wait()` internally to yield back to the Scheduler.
+### `GetTaskCount()`
+*   **Summary**: Returns the number of currently tracked tasks in the heap.
 
 ---
 
-## 🏗️ Internal Data Structures
+## 📋 Full Method Inventory
 
-The Scheduler uses a **Min-Heap (Priority Queue)** for O(log n) insertion and extraction. 
-*   Tasks are sorted by their `NextRun` timestamp.
-*   If two tasks have the same `NextRun`, they are sorted by `Priority`.
-*   This ensures that the framework handles even thousands of scheduled tasks with minimal overhead.
+| Method | Role |
+| :--- | :--- |
+| `Start()` | Connects the scheduler to RunService signals. |
+| `Step(eventName)`| Internal entry point for the frame-budgeting loop. |
+| `Clear()` | Resets the scheduler entirely. |
+| `CheckAdmin(player)`| Authorization logic for the remote API. |
 
----
-
-## 📋 Standard Usage Examples
-
-### 1. A Periodic Cleanup Loop
-```lua
-Scheduler:Schedule({
-    TaskName = "GlobalCleanup",
-    TaskAction = function()
-        print("Cleaning up inactive entities...")
-        -- Logic here
-    end,
-    TaskExecutionDelay = 60, -- Every minute
-    IsRecurringTask = true,
-    Priority = 30 -- Background priority
-})
-```
-
-### 2. A High-Frequency Logic Check
-```lua
-Scheduler:Schedule({
-    TaskName = "CombatCheck",
-    TaskAction = function()
-        -- Heavy AI calculations
-    end,
-    Priority = 2 -- High priority
-})
-```
+> [!NOTE]
+> **Aging Logic**: The Scheduler uses an internal `ConsecutiveDelays` counter. If a task is skipped due to budget, its "Effective Priority" increases, ensuring it eventually runs regardless of its base Priority.
