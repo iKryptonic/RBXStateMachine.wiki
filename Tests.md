@@ -1,7 +1,3 @@
-
-
-
-
 # Testing & Validation
 
 > **Current Status**: The test suite is under development. This page documents the testing strategy and patterns.

@@ -1,4 +1,3 @@
-
 # API: Signal
 
 The **Signal** class is a custom, lightweight event system.

@@ -1,4 +1,3 @@
-
 # Registration Guide
 
 Detailed patterns for defining and loading components.
