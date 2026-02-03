@@ -4,7 +4,7 @@
 
 # Testing & Validation
 
-We use **TestEZ** for behavior-driven development.
+> **Current Status**: The test suite is under development. This page documents the testing strategy and patterns.
 
 <details>
 <summary>🔰 <b>Beginner: Why testing matters for game frameworks</b></summary>
@@ -28,7 +28,7 @@ function BaseEntity:UpdateEntity()
 end
 
 -- Run tests immediately:
--- ❌ FAILED: EntityReplication.spec.luau
+-- ❌ FAILED: EntityReplication test
 --    Expected: Client received update
 --    Got: nil
 
@@ -44,7 +44,7 @@ end
 <details>
 <summary>💡 <b>Intermediate: Testing strategy for game code</b></summary>
 
-RBXStateMachine uses a layered testing approach:
+RBXStateMachine should use a layered testing approach:
 
 **Unit tests** (fast, isolated):
 - Test individual components in isolation
@@ -66,18 +66,136 @@ RBXStateMachine uses a layered testing approach:
 
 ---
 
-## 🧪 Running Tests
-Sync the repo with **Rojo** and run:
+## 🧪 Test Suite Status
+
+The framework comes with test fixtures and utilities in the `FSM/Tests/` folder for manual validation:
+
+- **Unit Tests**: Individual component behavior validation
+- **Integration Tests**: Multi-component interaction verification  
+- **E2E Tests**: Full server-client workflows
+- **Fixtures**: Mock entities (DummyEntity, DummyFSM) and test registries
+- **Mocks**: Mock helpers for DataStore and other services
+
+### Running Manual Tests
+
+To validate the framework in your project:
+
+1. **Create a test script** (ServerScript in workspace)
+2. **Initialize the framework** with test registries
+3. **Execute test scenarios** and verify outputs
+4. **Check logs** for any errors or unexpected behavior
+
+Example:
 ```lua
-TestEZ.TestBootstrap:run({ workspace.FSM.tests })
+-- ManualTest.server.luau
+local Orchestrator = require(game.FSM.Orchestrator)
+
+-- Initialize with test fixtures
+Orchestrator:RegisterComponents({
+    EntityFolder = game.ReplicatedStorage.Tests.Fixtures
+})
+
+-- Create test entities
+local testEntity = Orchestrator.CreateEntity({
+    EntityClass = "DummyEntity"
+})
+
+-- Verify behavior
+assert(testEntity.Active == true, "Entity should be active")
+print("✓ Manual test passed")
 ```
 
-## 📝 Writing Specs
-```lua
-describe("BaseEntity", function()
-    it("should reject non-schema properties", function()
-        local e = BaseEntity.new({ Name = "T", Schema = { H = {Type="number"} } })
-        expect(function() e.X = 1 end).to.throw()
-    end)
-end)
+---
+
+## 💡 Contributing Tests
+
+When adding new features to the framework, include validation:
+
+1. **Create a test scenario** in a separate script
+2. **Document expected behavior** with comments
+3. **Verify on both Server and Client** (for replication)
+4. **Check DataStore integration** (for persistence)
+5. **Validate performance** (especially for Scheduler)
+
+### Test Organization
+
 ```
+FSM/
+├─ Tests/
+│  ├─ Unit/              ← Individual component tests
+│  ├─ Integration/       ← Multi-component tests
+│  ├─ E2E/               ← Full workflow tests
+│  ├─ Fixtures/          ← Mock entities & registries
+│  ├─ Mocks/             ← Mock services
+│  ├─ TestBase.luau      ← Shared testing utilities
+│  └─ TestRunner.luau    ← Test orchestration
+```
+
+---
+
+## 📝 Writing Validation Code
+
+Create tests by verifying component behavior:
+
+```lua
+-- ValidateBaseEntity.server.luau
+local Orchestrator = require(game.FSM.Orchestrator)
+
+Orchestrator:RegisterComponents()
+
+-- Test 1: Schema validation
+print("Test: Schema validation...")
+local entity = Orchestrator.CreateEntity({
+    EntityClass = "TestEntity",
+    Schema = { Health = { Type = "number" } }
+})
+
+-- Should work
+entity.Health = 100
+assert(entity.Health == 100, "Should accept valid type")
+
+-- Should fail
+local success, error = pcall(function()
+    entity.BadProperty = "invalid"  -- Not in schema
+end)
+assert(not success, "Should reject unregistered properties")
+
+print("✓ Schema validation passed")
+
+-- Test 2: Replication
+print("Test: Replication...")
+entity.Health = 50
+entity:UpdateEntity()
+-- Verify on client via RemoteEvent listeners
+print("✓ Replication test passed")
+```
+
+---
+
+## 🔍 Validation Checklist
+
+Before shipping changes:
+
+- [ ] **Unit behavior**: Each component works in isolation
+- [ ] **Integration**: Components work together correctly
+- [ ] **Replication**: Server changes replicate to clients
+- [ ] **Persistence**: DataStore save/load works
+- [ ] **Performance**: Scheduler respects frame budget
+- [ ] **Cleanup**: OnCleanup() releases all connections
+- [ ] **Edge cases**: Destroyed entities, nil values, etc.
+
+---
+
+## 📚 Test Resources
+
+Refer to the test files in `FSM/Tests/` for examples:
+
+- **[Fixtures](API-Reference)**: DummyEntity, DummyFSM for testing
+- **[Mocks](API-Reference)**: Mock DataStore, RemoteEvent simulators
+- **[TestBase](API-Reference)**: Shared utilities for setup/teardown
+- **[TestRunner](API-Reference)**: Manual test orchestration
+
+---
+
+> [!TIP]
+> Tests don't have to be automated. Manual validation scripts in Studio work great for catching regressions.
