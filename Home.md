@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # FiniteStateMachine
 
 **FiniteStateMachine** is a modular, object-oriented framework for building and orchestrating gameplay logic in Roblox.
@@ -46,3 +47,6 @@ require(ReplicatedStorage:WaitForChild("StateMachine"):WaitForChild("DoorJob"))
 -- Starts the global frame-budgeted task scheduler
 shared.FSM.Scheduler:Start()
 ```
+=======
+Welcome to the RBXStateMachine wiki!
+>>>>>>> cd7ebf02ddb59871fd49d4fe45c68a878cb1d0f4
