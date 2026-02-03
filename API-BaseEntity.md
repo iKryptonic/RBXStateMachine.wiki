@@ -54,6 +54,23 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 
 ## 🧹 Cleanup & Management
 
+#### ✅ Best Use Cases
+*   **Multi-Step Transactions**: Locking an entity during complex operations that span multiple function calls (e.g., crafting system with validation).
+*   **Async Operations**: Protecting entity state during DataStore loads or HTTP requests.
+*   **Critical State Changes**: Preventing race conditions during important state transitions (e.g., player death, item transfer).
+*   **Resource Management**: Ensuring only one system can modify limited resources (e.g., door can only be opened by one player at a time).
+
+#### 💡 Suggested Use Cases
+*   **Trading Systems**: Locking player inventories during trade transactions.
+*   **Minigames**: Locking player entities during minigame participation to prevent external interference.
+*   **Admin Tools**: Temporarily locking entities while admins inspect or modify them.
+
+#### ❌ Poor Use Cases
+*   **Long-Duration Locks**: Holding locks for extended periods (>5 seconds) without timeout mechanisms.
+*   **Nested Locks**: Acquiring multiple locks on the same entity from different systems (deadlock risk).
+*   **Without Error Handling**: Not using `pcall` when acquiring locks (crashes leave entity permanently locked).
+*   **Read Operations**: Locking entities just to read their data (unnecessary contention).
+
 ### `Manage(object)`
 *   **Summary**: Registers a disposable object (Connection, Instance, Function) to be cleaned up when the entity is destroyed.
 *   **Return**: `object`
@@ -64,6 +81,22 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 ### `Destroy()`
 *   **Summary**: Fully cleans up the entity, disconnects internal ancestry listeners, and clears all `:Manage()` objects.
 
+#### ✅ Best Use Cases
+*   **Visual Effects**: Managing particle emitters, beams, or highlight instances attached to entities.
+*   **Event Connections**: Auto-disconnecting `Changed`, `Touched`, or custom signal connections.
+*   **Temporary Instances**: Managing billboard GUIs, lights, or sound instances created for the entity.
+*   **Child Objects**: Tracking dynamically created attachments, parts, or models.
+
+#### 💡 Suggested Use Cases
+*   **Animation Tracks**: Managing loaded animation tracks that need cleanup.
+*   **Tween Objects**: Tracking active tweens for cancellation on entity destruction.
+*   **Debounce Timers**: Managing thread references or timer connections.
+
+#### ❌ Poor Use Cases
+*   **Static Workspace Objects**: Managing workspace parts that should persist after entity destruction.
+*   **Shared Resources**: Managing objects used by multiple entities (creates ownership conflicts).
+*   **Unrelated Objects**: Managing instances that have no logical connection to the entity's lifecycle.
+
 ---
 
 ## 🧬 Subclass Hooks
@@ -72,6 +105,24 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 *   **Summary**: **Mandatory override**. This method runs after `UpdateEntity` commits. 
 *   **Parameters**: `changes: { [string]: any }` (Contains only the keys that were modified in the current transaction).
 *   **Usage**: Place visual tweens and sound triggers here (Client-side) or physics updates (Server-side).
+
+### ✅ Best Use Cases
+*   **Visual Synchronization**: Updating UI, animations, and VFX on clients when data changes.
+*   **Server-Side Logic**: Triggering combat calculations, achievement checks, or quest updates on the server.
+*   **Separation of Concerns**: Keeping data mutation logic separate from presentation logic.
+*   **Delta-Based Updates**: Efficiently handling only the properties that changed instead of re-processing all entity data.
+
+### 💡 Suggested Use Cases
+*   **Health Bar Updates**: Refreshing health displays when health properties change.
+*   **Status Effects**: Applying visual indicators when status flags change.
+*   **Sound Effects**: Playing sounds when specific properties reach thresholds.
+*   **Analytics**: Logging important state changes for debugging or telemetry.
+
+### ❌ Poor Use Cases
+*   **Heavy Computations**: Running expensive operations every time any property changes (should use specific property checks).
+*   **Mutation Within ApplyChanges**: Calling `UpdateEntity()` from within `ApplyChanges` (creates infinite loops).
+*   **Synchronous Network Calls**: Making HTTP requests or DataStore calls directly in `ApplyChanges` (blocks replication).
+*   **Creating New Entities**: Spawning child entities in `ApplyChanges` without proper guards (can cause cascading spawns).
 
 ---
 

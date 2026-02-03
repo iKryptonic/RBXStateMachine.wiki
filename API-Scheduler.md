@@ -20,6 +20,24 @@ The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures
 ### `Deschedule(name)`
 *   **Summary**: Removes a pending task from the queue by its name.
 
+#### ✅ Best Use Cases
+*   **Background Processing**: Long-running computations that shouldn't block frame rate.
+*   **Periodic Updates**: Recurring tasks like auto-save, cleanup, or telemetry.
+*   **Batch Operations**: Processing large datasets in frame-budgeted chunks.
+*   **Deferred Logic**: Running non-critical logic when the game has spare cycles.
+
+#### 💡 Suggested Use Cases
+*   **AI Calculations**: Heavy pathfinding or decision-making for NPCs.
+*   **Resource Management**: Garbage collection, pooling, or memory optimization.
+*   **Analytics**: Collecting and sending gameplay statistics.
+*   **World Updates**: Updating environmental systems (weather, time of day).
+
+#### ❌ Poor Use Cases
+*   **Time-Critical Logic**: Operations that must complete immediately (use ExecuteTask or run directly).
+*   **User Input**: Player input handling (needs immediate response, not deferred).
+*   **Animation Updates**: Visual updates requiring 60fps consistency.
+*   **Network Responses**: Handling remote events (should be immediate).
+
 ### `ExecuteTask(taskOrName)`
 *   **Summary**: Runs a task **immediately and synchronously**, bypassing the frame budget. 
 *   **Warning**: Use only for high-priority user input or critical frame-start logic.
@@ -30,6 +48,23 @@ The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures
 
 ### `Initialize(settings?)`
 *   **Summary**: Configures the scheduler's [Performance Management](API-Settings#scheduler-settings).
+
+#### ✅ Best Use Cases
+*   **Emergency Operations**: Critical fixes or corrections that can't wait.
+*   **Player Input**: Immediate response to player actions.
+*   **Network Events**: Processing important server commands immediately.
+*   **Debug Tools**: Admin commands or diagnostic operations.
+
+#### 💡 Suggested Use Cases
+*   **Priority Overrides**: Forcing a specific task to run now instead of waiting in queue.
+*   **Synchronization**: Ensuring task completes before dependent operation.
+*   **Testing**: Running scheduled tasks on-demand during development.
+
+#### ❌ Poor Use Cases
+*   **Default Pattern**: Using ExecuteTask for all operations (defeats frame budgeting).
+*   **Heavy Operations**: Running expensive tasks immediately (causes lag spikes).
+*   **Recurring Tasks**: Executing recurring tasks directly (breaks scheduling loop).
+*   **Production Code**: Overuse in production (indicates poor task prioritization).
 
 ### `GetSyncData()`
 *   **Layer**: Server-Only

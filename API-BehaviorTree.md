@@ -4,7 +4,7 @@ A functional, lightweight AI decision tree module.
 
 ---
 
-## 🔧 Node Types
+## 🔧 Node Types & Usage Examples
 
 ### Composites
 *   **`Selector(children)`**: Succeeds if any child succeeds (OR gate).

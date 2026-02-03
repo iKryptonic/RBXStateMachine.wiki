@@ -2,6 +2,46 @@
 
 RBXStateMachine follows a **Kernel-Subsystem** architecture. The **Orchestrator** acts as the kernel, managing all entities and state machines.
 
+<details>
+<summary>🔰 <b>Beginner: What is Kernel-Subsystem Architecture?</b></summary>
+
+Think of the Orchestrator as the **Operating System** of your game:
+- **Windows/macOS** manages applications → **Orchestrator** manages Entities/StateMachines
+- **Task Manager** tracks running programs → **Orchestrator** tracks active components
+- **File System** organizes files → **Orchestrator** organizes game logic
+
+**Why this matters**: When you destroy a door Part, the Orchestrator automatically cleans up the door's logic controller. You don't need to manually track connections or worry about memory leaks.
+</details>
+
+<details>
+<summary>💡 <b>Intermediate: How is this different from OOP inheritance?</b></summary>
+
+Traditional Roblox code often uses deep inheritance (`NPC → Character → BaseEntity → Model`). This creates tight coupling and fragile hierarchies.
+
+**RBXStateMachine uses composition instead**:
+- The **Entity** is just data (a wrapper around a Part/Model)
+- The **StateMachine** is just logic (a decision controller)
+- They're loosely coupled via the Orchestrator
+
+**Benefits**:
+- Swap AI behaviors without changing entity schemas
+- Share entity data between multiple state machines
+- Test components in isolation
+</details>
+
+<details>
+<summary>🎓 <b>Expert: Performance implications</b></summary>
+
+The kernel-subsystem approach enables several optimizations:
+
+1. **Centralized Scheduling**: Instead of each NPC running `while true do wait()`, the Scheduler batches updates and enforces frame budgets
+2. **Lazy Replication**: Entity changes are batched and sent once per frame, not per mutation
+3. **Pooling**: The Orchestrator can pool inactive entities/FSMs for instant reuse
+4. **GC Cooperation**: Centralized teardown ensures proper cleanup order, reducing garbage collection spikes
+
+**Trade-off**: Slight indirection overhead (entity method calls route through a proxy). This is negligible compared to the benefits.
+</details>
+
 ---
 
 ## 🖼️ The 4 Pillars

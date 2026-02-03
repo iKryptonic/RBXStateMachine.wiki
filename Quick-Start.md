@@ -1,3 +1,4 @@
+
 # 5-Minute Quick Start: The Spinning Part
 
 ### 🏗️ Step 1: Entity Registry
@@ -13,6 +14,8 @@ return {
 ### 🧠 Step 2: AI Implementation
 ```lua
 function SpinAI:RegisterStates()
+    
+    -- STATE 1: Idle (not spinning)
     self:AddState("Idle", function(fsm)
         fsm.Entity.IsSpinning = true
         fsm.WaitSpan = 1

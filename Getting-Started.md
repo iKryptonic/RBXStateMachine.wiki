@@ -31,6 +31,11 @@ FSM.Orchestrator:RegisterComponents()
 -- Note: InitClientListeners is handled within RegisterComponents' internal call stack
 ```
 
+**Why clients need this**:
+- Clients receive entity data from the server
+- They need the same schemas to know how to handle the data
+- `InitClientListeners()` sets up the replication pipeline
+
 ---
 
 ## 🏗️ 3. Workflow

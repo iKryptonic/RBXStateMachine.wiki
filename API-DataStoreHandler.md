@@ -13,6 +13,16 @@ A safe wrapper for Roblox `DataStoreService` with built-in protection against co
 ### 2. Exponential Backoff
 *   Retries failed network calls up to 5 times with increasing delays and random jitter.
 
+#### ✅ Best Use Cases
+*   **Reference Data**: Caching configuration, item definitions, or game constants.
+*   **Leaderboards**: Reducing API calls for frequently viewed but infrequently changed data.
+*   **Repeated Reads**: When same data is accessed multiple times in short period.
+
+#### ❌ Poor Use Cases
+*   **Real-time Data**: Caching frequently changing data (cache becomes stale).
+*   **Cross-Server Consistency**: When multiple servers need to see updates immediately (cache delays propagation).
+*   **Write-Heavy Keys**: Caching data that's written more often than read (wasted memory).
+
 ---
 
 ## 🔧 Methods

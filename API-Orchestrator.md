@@ -22,6 +22,23 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
     *   `PersistenceKey` (string?): Custom key for the database. Defaults to `EntityId`.
 *   **Return**: `Entity?`
 
+#### ✅ Best Use Cases
+*   **Player Characters**: Creating entities for players with their UserId as the ID.
+*   **World Objects**: Spawning interactive objects, NPCs, or vehicles.
+*   **Dynamic Content**: Creating entities based on gameplay events.
+*   **ID-Based Lookup**: Using explicit IDs for entities that need to be found later.
+
+#### 💡 Suggested Use Cases
+*   **GetOrCreate Pattern**: Leveraging ID collision behavior to ensure singleton entities.
+*   **Prefab Instantiation**: Creating entities from templates or configuration.
+*   **Network Spawning**: Creating entities that need cross-server identification.
+
+#### ❌ Poor Use Cases
+*   **Before Registration**: Calling before `RegisterComponents()` completes.
+*   **Unregistered Classes**: Trying to create entities not in any registry.
+*   **Excessive Spawning**: Creating thousands of entities per second (use pooling instead).
+*   **Client-Side**: Creating authoritative entities on client (breaks server authority model).
+
 ### `CreateStateMachine(params)`
 *   **Layer**: Shared
 *   **Summary**: Spawns a new `BaseStateMachine`.
@@ -30,6 +47,23 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
     *   `StateMachineId` (string): Unique identifier.
     *   `Context` (table?): Data passed into the FSM. Best practice is to include the target `Entity`.
 *   **Return**: `StateMachine?`
+
+#### ✅ Best Use Cases
+*   **AI Controllers**: Creating behavior controllers for NPCs and entities.
+*   **Entity Brains**: Linking machines to entities for decision-making logic.
+*   **Game Systems**: Creating state machines for complex game mechanics (doors, elevators).
+*   **Player Controllers**: Managing player-specific logic and input handling.
+
+#### 💡 Suggested Use Cases
+*   **Hierarchical AI**: Creating parent machines that spawn child sub-machines.
+*   **Shared Context**: Multiple machines sharing the same context data.
+*   **Controller Separation**: Separate machines for different aspects (movement, combat, dialogue).
+
+#### ❌ Poor Use Cases
+*   **Without Entity**: Creating machines without linking to relevant entities (loses context).
+*   **Duplicate Logic**: Creating multiple machines for same purpose on same entity (conflicts).
+*   **Never Started**: Creating machines but never calling Start() (wastes memory).
+*   **Client Heavy Logic**: Running complex state machines on client (should be server-authoritative).
 
 ---
 
