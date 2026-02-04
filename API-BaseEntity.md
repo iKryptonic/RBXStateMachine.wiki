@@ -81,11 +81,8 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 *   **Summary**: Registers a disposable object (Connection, Instance, Function) to be cleaned up when the entity is destroyed.
 *   **Return**: `object`
 
-### `Cleanup()`
+### `OnCleanup()`
 *   **Summary**: Abstract method. Subclasses should override this for custom teardown logic.
-
-> [!NOTE]
-> Some internal warning strings still say `OnCleanup`, but the hook name you override is `Cleanup`.
 
 ### `Destroy()`
 *   **Summary**: Fully cleans up the entity, disconnects internal ancestry listeners, and clears all `:Manage()` objects.

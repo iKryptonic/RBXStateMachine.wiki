@@ -221,12 +221,8 @@ end
 #### 2. `OnCleanup()`
 **Purpose**: Disconnect connections and clean up resources.
 
-> [!IMPORTANT]
-> **Current hook name**: BaseEntity calls `:Cleanup()` (not `OnCleanup()`).
-> Some logs inside the framework still mention `OnCleanup` in the message text, but the method you override is `Cleanup`.
-
 ```lua
-function DoorEntity:Cleanup()
+function DoorEntity:OnCleanup()
     if self._touchConnection then
         self._touchConnection:Disconnect()
     end
