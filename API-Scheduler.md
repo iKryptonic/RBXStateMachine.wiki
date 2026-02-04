@@ -2,6 +2,9 @@
 
 The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures your game logic runs efficiently without overwhelming the CPU.
 
+> [!IMPORTANT]
+> **Docs audit note (2026-02)**: The Orchestrator creates `shared.FSM.Scheduler = Scheduler.new()`, but it does **not** call `:Start()` for you.
+
 ---
 
 ## 🔧 Core Methods
@@ -39,8 +42,11 @@ The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures
 *   **Network Responses**: Handling remote events (should be immediate).
 
 ### `ExecuteTask(taskOrName)`
-*   **Summary**: Runs a task **immediately and synchronously**, bypassing the frame budget. 
+*   **Summary**: Runs a task immediately (bypasses the frame budget).
 *   **Warning**: Use only for high-priority user input or critical frame-start logic.
+
+> [!NOTE]
+> `ExecuteTask` calls the scheduler’s internal execute path for that task. It does not require the scheduler to be started.
 
 ---
 
@@ -74,6 +80,9 @@ The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures
 *   **Layer**: Server-Only
 *   **Summary**: Creates the `SchedulerClientFunction` RemoteFunction and begins listening for authorized remote commands (e.g., from the Debug Console).
 
+> [!NOTE]
+> Only Scheduler remote actions are admin-gated via `CheckAdmin`. This does not automatically secure other Orchestrator remotes.
+
 ---
 
 ## 📊 Performance Tracking
@@ -94,6 +103,18 @@ The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures
 | `Step(eventName)`| Internal entry point for the frame-budgeting loop. |
 | `Clear()` | Resets the scheduler entirely. |
 | `CheckAdmin(player)`| Authorization logic for the remote API. |
+
+---
+
+## ✅ Minimal startup
+
+```lua
+local FSM = require(game:GetService("ReplicatedStorage").RBXStateMachine)
+FSM.Orchestrator:RegisterComponents()
+
+-- Only required if you schedule tasks:
+shared.FSM.Scheduler:Start()
+```
 
 > [!NOTE]
 > **Aging Logic**: The Scheduler uses an internal `ConsecutiveDelays` counter. If a task is skipped due to budget, its "Effective Priority" increases, ensuring it eventually runs regardless of its base Priority.

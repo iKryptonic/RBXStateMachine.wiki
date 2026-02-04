@@ -3,6 +3,9 @@
 
 The **BaseStateMachine** is the abstract foundation for all logic controllers. It manages time, priority-based updates, and transition safety.
 
+> [!IMPORTANT]
+> **Docs audit note (2026-02)**: This page reflects `FSM/Orchestrator/Factory/BaseStateMachine.luau`.
+
 ---
 
 ## 🏗️ Creation & Registration
@@ -10,13 +13,17 @@ The **BaseStateMachine** is the abstract foundation for all logic controllers. I
 ### `Extend(extensionParams)`
 *   **Summary**: Factory method to create a new FSM class.
 *   **Parameters**:
-    *   `className` (string): Unique identifier for the class.
-    *   `validStates` (table?): List of allowed state names.
-    *   `terminalStates` (table?): States that trigger `:Finish()` automatically.
-    *   `Priority` (number?): How often the machine ticks.
+    *   `definition` (table): A table containing methods and optional defaults (e.g. `RegisterStates`, `TerminalStates`, etc.).
+
+> [!NOTE]
+> Instances are created via `StateMachineClass.new({ Id, Name, ValidStates?, TerminalStates?, Context?, Priority? })`.
 
 ### `RegisterStates()`
 *   **Summary**: **Mandatory override**. Subclasses use this to call `AddState` for every behavior in their machine.
+
+> [!NOTE]
+> The runtime tick loop for state machines is **not** the Scheduler.
+> BaseStateMachine uses a centralized `RunService.Heartbeat` connection shared by all active FSM instances.
 
 ---
 
@@ -74,7 +81,7 @@ The **BaseStateMachine** is the abstract foundation for all logic controllers. I
 *   **Every Frame**: Constantly changing states without settling (causes thrashing).
 *   **Within OnEnter**: Immediately changing state inside a state's OnEnter (skips state logic).
 *   **Invalid States**: Transitioning to non-existent states (will error if validOutcomes is set).
-*   **Ignoring WaitSpan**: Calling ChangeState while a WaitSpan is active (cancels the wait without warning).
+*   **Ignoring WaitSpan semantics**: Calling `ChangeState` repeatedly while using `WaitSpan` can cancel previously delayed transitions.
 
 ---
 
@@ -93,7 +100,10 @@ The **BaseStateMachine** is the abstract foundation for all logic controllers. I
 ### `fsm.WaitSpan = seconds`
 *   When set, the next `ChangeState` call will be **deferred** for the specified time.
 *   **Parameter**: `seconds` (number).
-*   **Edge Case**: Any new `ChangeState` call within the same thread clears the WaitSpan to ensure deterministic flow control.
+
+#### Actual behavior details
+*   `WaitSpan` is consumed and reset to `0` as soon as the delayed transition is scheduled.
+*   A later `ChangeState` call increments an internal transition token; this invalidates previously delayed transitions.
 
 ### ✅ Best Use Cases
 *   **Complex AI**: Breaking down intricate NPC behavior into manageable sub-systems (e.g., Combat, Patrol, Flee as separate machines).
@@ -119,8 +129,14 @@ The **BaseStateMachine** is the abstract foundation for all logic controllers. I
 | Method | Role |
 | :--- | :--- |
 | `Log(params)` | Logging. |
-| `_Update(dt)` | Internal Heartbeat (Budgeted). |
+| `_Update(dt)` | Internal Heartbeat step (centralized loop). |
 | `__index` | Context shadowing logic. |
+
+---
+
+## 🧼 Legacy state function “cleanup” return
+
+If you use a function state (legacy style) and it returns a function, BaseStateMachine executes that returned function **immediately** (best-effort) only if the state did not transition during the state function’s execution. It is not stored and executed later on exit.
 
 > [!TIP]
 > **Context Shadowing**: You can access variables in `fsm.Context` directly via `fsm.Variable`. The framework checks Context automatically if the key isn't a method or built-in field.

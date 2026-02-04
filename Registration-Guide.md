@@ -2,6 +2,12 @@
 
 Detailed patterns for defining and loading components.
 
+> [!IMPORTANT]
+> **Docs audit note (2026-02)**: The current framework version uses the built-in `Factory` in `FSM/Orchestrator/Factory/init.luau`.
+> - `Orchestrator:RegisterComponents()` takes **no parameters**.
+> - Registries are loaded from **ReplicatedStorage/Entity/EntityRegistry** and **ReplicatedStorage/StateMachine/StateMachineRegistry**.
+> - After compiling registries, the Factory `require`s **every ModuleScript** in those folders (excluding the registry module). Those modules are where you attach methods.
+
 <details>
 <summary>🔰 <b>Beginner: What is the Registry-Implementation Split?</b></summary>
 
@@ -110,7 +116,7 @@ assert(shared.Entity and shared.Entity.DoorEntity, "...")
 **The fix**: Always call `RegisterComponents()` before requiring implementation modules.
 ```lua
 -- Bootstrap.server.luau
-Orchestrator:RegisterComponents({ EntityFolder = ... })
+Orchestrator:RegisterComponents()
 -- NOW require implementation modules
 require(DoorEntity)
 ```
@@ -134,18 +140,16 @@ require(NPCEntity)                  -- Attaches methods
 **Factory approach** (automatic):
 ```lua
 -- Bootstrap.server.luau
-Orchestrator:RegisterComponents({
-    EntityFolder = game.ReplicatedStorage.Entities
-})
--- Factory automatically finds and requires all implementation modules
+Orchestrator:RegisterComponents()
+-- Factory automatically requires all ModuleScripts in ReplicatedStorage/Entity
+-- and ReplicatedStorage/StateMachine (excluding the registry module).
 ```
 
 **How it works**:
-1. Factory scans `EntityFolder` for `EntityRegistry.luau`
-2. Creates classes from registry: `shared.Entity.Door`, `shared.Entity.NPC`, etc.
-3. Scans `EntityFolder` for modules matching registry names (`DoorEntity.luau`, `NPCEntity.luau`)
-4. Requires each module (which run their implementation code)
-5. Validates that each class has required methods
+1. Factory requires `ReplicatedStorage/Entity/EntityRegistry` and `ReplicatedStorage/StateMachine/StateMachineRegistry`.
+2. Compiles class proxies and assigns them into `shared.Entity` / `shared.StateMachine`.
+3. Requires all sibling ModuleScripts in those folders (excluding the registry module).
+4. Those modules attach methods by mutating `shared.Entity.X` / `shared.StateMachine.Y`.
 </details>
 
 <details>
@@ -155,18 +159,9 @@ Override factory behavior for advanced use cases:
 
 ```lua
 -- Load different implementations based on environment
-Orchestrator:RegisterComponents({
-    EntityFolder = storage.Entities,
-    ImplementationLoader = function(className, classInstance)
-        if RunService:IsStudio() then
-            -- Load debug version with extra logging
-            require(storage.Debug[className .. "Entity"])
-        else
-            -- Load optimized version
-            require(storage.Optimized[className .. "Entity"])
-        end
-    end
-})
+> [!NOTE]
+> The stock framework does **not** expose an `ImplementationLoader` hook or custom folder config.
+> To do environment-based swapping (Debug vs Production, A/B testing), you currently need to implement that in your own ModuleScripts (e.g., a dispatcher module you require), or fork the Factory.
 ```
 
 **A/B testing pattern**:
@@ -226,8 +221,12 @@ end
 #### 2. `OnCleanup()`
 **Purpose**: Disconnect connections and clean up resources.
 
+> [!IMPORTANT]
+> **Current hook name**: BaseEntity calls `:Cleanup()` (not `OnCleanup()`).
+> Some logs inside the framework still mention `OnCleanup` in the message text, but the method you override is `Cleanup`.
+
 ```lua
-function DoorEntity:OnCleanup()
+function DoorEntity:Cleanup()
     if self._touchConnection then
         self._touchConnection:Disconnect()
     end

@@ -2,6 +2,9 @@
 
 The high-level manager connecting Entities to DataStores.
 
+> [!IMPORTANT]
+> **Docs audit note (2026-02)**: Method return values are tuples and Orchestrator integration includes auto-save on entity commits when `Persistent = true`.
+
 ---
 
 ## 🔧 Methods
@@ -12,7 +15,7 @@ The high-level manager connecting Entities to DataStores.
     *   `entity` (Entity): Target instance.
     *   `key` (string): DB key.
     *   `metadata` (table?): Extra data to save.
-*   **Return**: `boolean`
+*   **Return**: `(ok: boolean, error: string?)`
 
 #### ✅ Best Use Cases
 *   **Player Progress**: Saving character stats, inventory, and quest progress.
@@ -34,6 +37,9 @@ The high-level manager connecting Entities to DataStores.
 ### `Load(entity, key)`
 *   **Summary**: Fetches data and injects it into the entity proxy.
 *   **Return**: `(ok, data, error)`
+
+> [!NOTE]
+> `Load` returns `(ok: boolean, data: table?, error: string?)`.
 
 #### ✅ Best Use Cases
 *   **Player Join**: Loading saved character data when player enters game.
@@ -57,5 +63,7 @@ The high-level manager connecting Entities to DataStores.
 ## 🚀 Orchestrator Integration
 
 Persistence is usually handled automatically if you set `Persistent = true` in `Orchestrator.CreateEntity`.
-*   **Auto-Save**: Triggered during `Orchestrator.DeleteEntity(id)`.
+*   **Auto-Save**:
+    * On the server, persistent entities are saved on each successful commit (entity `StateUpdated`).
+    * A save is also attempted during `Orchestrator.DeleteEntity(id)` for persistent entities.
 *   **Key Prefixing**: Configured in [Settings](API-Settings#datastore-settings).

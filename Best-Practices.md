@@ -2,6 +2,9 @@
 
 This page documents the recommended architectural patterns for building complex systems with RBXStateMachine. These strategies are born from the internal mechanics of the framework.
 
+> [!IMPORTANT]
+> **Docs audit note (2026-02)**: Added explicit production security guidance and corrected cleanup semantics to match the current runtime.
+
 ---
 
 ## 🔗 The "Context Pattern" (Linking Brain to Body)
@@ -96,5 +99,16 @@ entity:UpdateEntity()
 ## 🧹 Cleanup Zen
 
 Memory leaks in Roblox are often caused by "Zombie Connections".
-*   If you create a `RunService.Heartbeat` connection inside a State, **always** use `self:Manage(conn)`.
-*   The machine will automatically clean it up if it transitions out (for StateObjects) or if the whole FSM is destroyed.
+*   If you create a `RunService.Heartbeat` connection inside an FSM, **always** use `self:Manage(conn)`.
+*   `Manage(...)` cleanup runs when the FSM is destroyed (Finish/Fail/Cancel/Destroy), not automatically on every transition.
+*   If you need transition-level cleanup, use **StateObjects** and implement `OnLeave`.
+
+---
+
+## 🔒 Production Remote Safety
+
+Treat all client→server input as untrusted.
+
+* `Orchestrator.RegisterCommandHandler(...)` handlers must validate permissions and arguments.
+* Do not rely on “automatic permission validation” for entity commands; it is not provided by the framework.
+* Prefer server-authoritative state changes: clients request, servers verify, then servers commit via `UpdateEntity()`.

@@ -2,6 +2,9 @@
 
 RBXStateMachine follows a **Kernel-Subsystem** architecture. The **Orchestrator** acts as the kernel, managing all entities and state machines.
 
+> [!IMPORTANT]
+> **Docs audit note (2026-02)**: BaseStateMachine ticking is driven by a centralized `RunService.Heartbeat` loop inside `BaseStateMachine` (not the Scheduler). The Scheduler is an additional, optional task runner.
+
 <details>
 <summary>🔰 <b>Beginner: What is Kernel-Subsystem Architecture?</b></summary>
 
@@ -34,7 +37,8 @@ Traditional Roblox code often uses deep inheritance (`NPC → Character → Base
 
 The kernel-subsystem approach enables several optimizations:
 
-1. **Centralized Scheduling**: Instead of each NPC running `while true do wait()`, the Scheduler batches updates and enforces frame budgets
+1. **Centralized FSM ticking**: Instead of each NPC running `while true do wait()`, BaseStateMachine instances register into a shared `RunService.Heartbeat` connection
+2. **Optional background scheduling**: The Scheduler can batch non-FSM background work under a frame budget (when started)
 2. **Lazy Replication**: Entity changes are batched and sent once per frame, not per mutation
 3. **Pooling**: The Orchestrator can pool inactive entities/FSMs for instant reuse
 4. **GC Cooperation**: Centralized teardown ensures proper cleanup order, reducing garbage collection spikes
@@ -48,7 +52,7 @@ The kernel-subsystem approach enables several optimizations:
 
 ```mermaid
 graph TD
-    S[Scheduler] -- "Budgeted Updates" --> FSM
+    S[Scheduler] -- "Budgeted Background Tasks" --> BG[Background Work]
     O[Orchestrator] -- "Lifecycle" --> FSM
     O -- "Management" --> E[BaseEntity]
     FSM -- "Mutates" --> E
@@ -72,6 +76,6 @@ Fair-share task runner with frame-budgeting.
 ## 🔄 Runtime Flow
 1.  **Bootstrapping**: Components are registered.
 2.  **Spawning**: Orchestrator creates linked Brain + Body.
-3.  **Update Loop**: Scheduler slices CPU time for FSMs.
+3.  **Update Loop**: BaseStateMachine runs a centralized Heartbeat loop for FSMs.
 4.  **Networking**: Entity commits trigger automatic delta-replication.
 5.  **Teardown**: ID-based cleanup ensures no memory leaks.

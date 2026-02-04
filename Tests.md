@@ -84,16 +84,21 @@ To validate the framework in your project:
 Example:
 ```lua
 -- ManualTest.server.luau
-local Orchestrator = require(game.FSM.Orchestrator)
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local FSM = require(ReplicatedStorage.RBXStateMachine)
 
--- Initialize with test fixtures
-Orchestrator:RegisterComponents({
-    EntityFolder = game.ReplicatedStorage.Tests.Fixtures
-})
+-- Install fixtures into ReplicatedStorage/Entity and /StateMachine
+local FixturesSetup = require(FSM.Tests.Fixtures.Setup)
+local result = FixturesSetup.Install()
+assert(result.Ok, result.Reason)
+
+-- Initialize (will compile registries from ReplicatedStorage/Entity and /StateMachine)
+FSM.Orchestrator:RegisterComponents()
 
 -- Create test entities
-local testEntity = Orchestrator.CreateEntity({
-    EntityClass = "DummyEntity"
+local testEntity = FSM.Orchestrator.CreateEntity({
+	EntityClass = "DummyEntity",
+	Context = { Instance = Instance.new("Folder") },
 })
 
 -- Verify behavior
@@ -135,15 +140,21 @@ Create tests by verifying component behavior:
 
 ```lua
 -- ValidateBaseEntity.server.luau
-local Orchestrator = require(game.FSM.Orchestrator)
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local FSM = require(ReplicatedStorage.RBXStateMachine)
 
-Orchestrator:RegisterComponents()
+FSM.Orchestrator:RegisterComponents()
 
 -- Test 1: Schema validation
 print("Test: Schema validation...")
-local entity = Orchestrator.CreateEntity({
-    EntityClass = "TestEntity",
-    Schema = { Health = { Type = "number" } }
+-- The framework compiles schema from registries (ReplicatedStorage/Entity/EntityRegistry).
+-- For ad-hoc validation, prefer writing a small fixture registry + implementation module,
+-- then install it into ReplicatedStorage and call RegisterComponents().
+
+-- Example (using existing compiled entity):
+local entity = FSM.Orchestrator.CreateEntity({
+	EntityClass = "DummyEntity",
+	Context = { Instance = Instance.new("Folder") },
 })
 
 -- Should work

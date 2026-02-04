@@ -2,6 +2,9 @@
 
 The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validated Proxy" for a physical Roblox Instance.
 
+> [!IMPORTANT]
+> **Docs audit note (2026-02)**: This page reflects `FSM/Orchestrator/Factory/BaseEntity.luau`.
+
 ---
 
 ## 🔧 Core Methods
@@ -21,6 +24,9 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 *   **Parameters**:
     *   `lockingCallerId` (string?): If the entity is locked, you **must** provide the matching ID to commit changes.
 *   **Return**: `boolean` (Success)
+
+> [!NOTE]
+> `UpdateEntity()` is a **fast-fail** API: it logs an ERROR message and returns `false` if any precondition fails (destroyed, lock mismatch, no pending changes, or immutable).
 
 ### `AcquireLock(callerId)`
 *   **Layer**: Shared
@@ -78,6 +84,9 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 ### `Cleanup()`
 *   **Summary**: Abstract method. Subclasses should override this for custom teardown logic.
 
+> [!NOTE]
+> Some internal warning strings still say `OnCleanup`, but the hook name you override is `Cleanup`.
+
 ### `Destroy()`
 *   **Summary**: Fully cleans up the entity, disconnects internal ancestry listeners, and clears all `:Manage()` objects.
 
@@ -102,9 +111,18 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 ## 🧬 Subclass Hooks
 
 ### `ApplyChanges(changes)`
-*   **Summary**: **Mandatory override**. This method runs after `UpdateEntity` commits. 
+*   **Summary**: Visual/physical updates hook. This runs after `UpdateEntity` commits.
 *   **Parameters**: `changes: { [string]: any }` (Contains only the keys that were modified in the current transaction).
 *   **Usage**: Place visual tweens and sound triggers here (Client-side) or physics updates (Server-side).
+
+> [!IMPORTANT]
+> **Immutability**: Entities are treated as immutable until `ApplyChanges` is overridden.
+> - If `ApplyChanges` is not overridden, `UpdateEntity()` will log an error and return `false`.
+> - This is intentional: it prevents “headless” entities (schema-only) from accidentally performing authoritative commits.
+
+### `GetContext(params)` (optional)
+*   **Summary**: Optional hook called during creation. If implemented, it should return a table of context keys/values to be applied via `SetContext`.
+*   **Notes**: If not implemented, the base class logs a warning when the hook is invoked.
 
 ### ✅ Best Use Cases
 *   **Visual Synchronization**: Updating UI, animations, and VFX on clients when data changes.
@@ -135,4 +153,4 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 | `__tostring` | Debug representation. |
 
 > [!CAUTION]
-> **Immutability**: By default, Entities are immutable unless you override `ApplyChanges`. Attempting to call `UpdateEntity` on a base instance without an implementation module will fail with an error.
+> **Immutability**: By default, Entities are immutable unless you override `ApplyChanges`. Attempting to call `UpdateEntity` without an `ApplyChanges` override will **log an error and return `false`** (it does not throw).

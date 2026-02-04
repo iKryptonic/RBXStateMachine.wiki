@@ -5,11 +5,15 @@
 ## 🛠️ Orchestrator
 *   `CreateEntity(params)` -> `Entity`
 *   `CreateStateMachine(params)` -> `FSM`
+*   `GetEntity(id)` / `GetStateMachine(id)`
+*   `GetEntities()` / `GetStateMachines()`
+*   `DeleteEntity(id)` / `CancelStateMachine(id)`
 *   `RegisterCommandHandler(id, cmd, h)` (Server)
 *   `RegisterRequestHandler(name, h)` (Server)
 *   `SendCommand(id, cmd, ...)` (Client)
 *   `Request(name, ...)` (Client)
 *   `PoolEntity(id)` / `GetPooledEntity(params)`
+*   `RegisterEventBus(name)` / `FireEventBus(name, ...)` / `AwaitEventBus(name, timeout?)`
 
 ## 🧠 StateMachine
 *   `Start(params)`
@@ -20,7 +24,7 @@
 ## 🛡️ BaseEntity
 *   `UpdateEntity(callerId?)` -> `bool`
 *   `AcquireLock(callerId)` / `ReleaseLock(id)`
-*   `SetContext(key, value)` (or `entity({ k = v })`)
+*   `SetContext(key, value)` (or call-syntax `entity({ k = v })`)
 
 ## ⚡ Scheduler
 *   `Schedule(params)` -> `Task`

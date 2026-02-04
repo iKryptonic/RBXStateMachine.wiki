@@ -2,25 +2,40 @@
 
 The **Orchestrator** is the microkernel of the framework. It manages the lifecycle of all entities and state machines, facilitates networking between client and server, and provides a global event bus for decoupling modules.
 
+> [!IMPORTANT]
+> **Docs audit note (2026-02)**: This page was updated to reflect the current behavior of `FSM/Orchestrator/init.luau` and `FSM/Orchestrator/Factory/init.luau`.
+
 ---
 
 ## 🏗️ Creation & Lifecycle
 
 ### `RegisterComponents()`
 *   **Layer**: Shared (Server & Client)
-*   **Summary**: Bootstraps the framework. Scans the file system for `EntityRegistry` and `StateMachineRegistry` modules, compiles them into class proxies, and injects implementation modules into `shared.Entity` and `shared.StateMachine`.
+*   **Summary**: Bootstraps the framework (idempotent). Internally calls `Initialize()` which:
+    1. Creates `shared.FSM` and assigns `shared.FSM.Settings` from `FSM/Orchestrator/Settings.luau`.
+    2. Compiles registries via the built-in `Factory` by reading **ReplicatedStorage/Entity/EntityRegistry** and **ReplicatedStorage/StateMachine/StateMachineRegistry**.
+    3. Populates `shared.Entity` and `shared.StateMachine` from `Factory.GetAll(...)`.
+    4. Requires **all ModuleScripts** in those folders (excluding the registry module) via `Factory.LoadSubclasses()` so your implementation modules can attach methods.
+    5. Server: initializes persistence and starts the ServiceManager remote API.
+    6. Client: wires client listeners and pulls an initial entity snapshot.
 *   **Return**: `void`
+
+> [!NOTE]
+> `RegisterComponents()` currently takes **no parameters**. If you need custom folders or custom require logic, that requires a framework fork.
 
 ### `CreateEntity(params)`
 *   **Layer**: Shared
 *   **Summary**: Spawns a new `BaseEntity` or retrieves an existing one.
 *   **Parameters**:
     *   `EntityClass` (any): The name (string) or the class table of the entity to spawn.
-    *   `EntityId` (string): Unique identifier. If nil, a GUID is generated. If its an existing ID, the existing entity is returned.
-    *   `Context` (table?): Initial data to store in the entity proxy. Must contain `Instance` (Roblox Object).
+    *   `EntityId` (string): Unique identifier. If nil/empty, a GUID is generated. If it matches an existing ID, the existing entity is returned.
+    *   `Context` (table?): Context data. **Must include `Instance`**.
     *   `Persistent` (boolean?): If true, the entity will automatically load/save state to a DataStore.
     *   `PersistenceKey` (string?): Custom key for the database. Defaults to `EntityId`.
 *   **Return**: `Entity?`
+
+> [!NOTE]
+> **Replication behavior (server)**: when an entity commits changes, the orchestrator filters to schema keys marked `Replicate` and sends only those deltas to clients.
 
 #### ✅ Best Use Cases
 *   **Player Characters**: Creating entities for players with their UserId as the ID.
@@ -47,6 +62,9 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
     *   `StateMachineId` (string): Unique identifier.
     *   `Context` (table?): Data passed into the FSM. Best practice is to include the target `Entity`.
 *   **Return**: `StateMachine?`
+
+> [!NOTE]
+> **History behavior (server)**: state machines are removed from active tracking when they complete/fail/cancel, and a capped history (last ~100) is retained.
 
 #### ✅ Best Use Cases
 *   **AI Controllers**: Creating behavior controllers for NPCs and entities.
@@ -100,14 +118,19 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
     *   `...` (any): Arguments for the handler.
 *   **Return**: `any?` (The response from the server).
 
+> [!CAUTION]
+> **Security model (important)**:
+> - `SendCommand(...)` dispatches to your registered handler **without built-in permission checks**. Your handler must validate the `Player` and all inputs.
+> - Scheduler remote actions are admin-gated (`Scheduler:CheckAdmin`), but this does **not** apply to entity command handlers.
+
 ---
 
 ## 🏊 Advanced Management
 
 ### `PoolEntity(entityId)`
 *   **Layer**: Shared
-*   **Summary**: Deactivates an entity and puts it into a class-specific object pool for reuse. This is highly recommended for frequently spawned objects (projectiles, temporary NPCs).
-*   **Effect**: Clears `CommandHandlers` for that ID and fires `OnEntityPooled` to clients.
+*   **Summary**: Deactivates an entity and puts it into a class-specific object pool for reuse.
+*   **Effect**: Clears registered command handlers for that ID.
 
 ### `GetPooledEntity(params)`
 *   **Layer**: Shared
@@ -140,14 +163,24 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
 
 | Method | Role | Params |
 | :--- | :--- | :--- |
-| `Sync` | Sync Logic | `(player: Player)` |
-| `GetEntity` | Discovery | `(id: string)` |
-| `GetStateMachine` | Discovery | `(id: string)` |
-| `DeleteEntity` | Cleanup | `(id: string)` |
-| `CancelStateMachine`| Cleanup | `(id: string)` |
-| `DeleteAllEntities` | Cleanup | `()` |
-| `CancelAll` | Cleanup | `()` |
-| `RetryStateMachine` | Recovery | `(id: string)` |
-
-> [!IMPORTANT]
-> **Networking Security**: The Orchestrator uses a single `RemoteEvent` and `RemoteFunction`. It automatically validates that the player sending a command has permissions (Admin check in Scheduler, Handler check in Orchestrator).
+| `RegisterComponents()` | Bootstrap | `()` |
+| `CreateEntity(params)` | Lifecycle | `{ EntityClass, EntityId, Context, Persistent?, PersistenceKey? }` |
+| `CreateStateMachine(params)` | Lifecycle | `{ StateMachineClass, StateMachineId, Context? }` |
+| `GetEntity(id)` | Discovery | `(id: string)` |
+| `GetStateMachine(id)` | Discovery | `(id: string)` |
+| `GetEntities()` | Discovery | `()` |
+| `GetStateMachines()` | Discovery | `()` |
+| `DeleteEntity(id)` | Cleanup | `(id: string)` |
+| `DeleteAllEntities()` | Cleanup | `()` |
+| `CancelStateMachine(id)` | Cleanup | `(id: string)` |
+| `CancelAll()` | Cleanup | `()` |
+| `RetryStateMachine(id)` | Recovery | `(id: string)` |
+| `RegisterCommandHandler(id, cmd, handler)` | Networking | `(string, string, (Player, ...any)->())` |
+| `RegisterRequestHandler(name, handler)` | Networking | `(string, (Player, ...any)->any)` |
+| `SendCommand(id, cmd, ...)` | Networking | `(string, string, ...any)` |
+| `Request(name, ...)` | Networking | `(string, ...any)` |
+| `RegisterEventBus(name)` | Events | `(string)` |
+| `FireEventBus(name, ...)` | Events | `(string, ...any)` |
+| `AwaitEventBus(name, timeout?)` | Events | `(string, number?)` |
+| `PoolEntity(id)` | Pooling | `(string)` |
+| `GetPooledEntity(params)` | Pooling | `CreateEntity params` |

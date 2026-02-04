@@ -2,6 +2,9 @@
 
 A safe wrapper for Roblox `DataStoreService` with built-in protection against common API errors.
 
+> [!IMPORTANT]
+> **Docs audit note (2026-02)**: Retry behavior is configurable. The wrapper supports retry/backoff, but it is not necessarily enabled unless configured.
+
 ---
 
 ## 🛡️ Safeguards
@@ -11,7 +14,8 @@ A safe wrapper for Roblox `DataStoreService` with built-in protection against co
 *   **Result**: Returns `false, nil, "Throttled"` instead of erroring the script.
 
 ### 2. Exponential Backoff
-*   Retries failed network calls up to 5 times with increasing delays and random jitter.
+*   Optional retry/backoff behavior for failed calls.
+*   Can be enabled/disabled and configured (retries, base delay, jitter) via retry config.
 
 #### ✅ Best Use Cases
 *   **Reference Data**: Caching configuration, item definitions, or game constants.
@@ -35,6 +39,9 @@ A safe wrapper for Roblox `DataStoreService` with built-in protection against co
 
 ### `DataStoreWrapper:SetAsync(key, value)` / `UpdateAsync(key, fn)`
 *   **Summary**: Authoritative write. Enforces 7s throttle.
+
+> [!NOTE]
+> All wrapper calls return a tuple shaped like `(ok: boolean, result: any, error: string?)`.
 
 ---
 
