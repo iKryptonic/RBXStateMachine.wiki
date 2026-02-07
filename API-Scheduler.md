@@ -3,7 +3,7 @@
 The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures your game logic runs efficiently without overwhelming the CPU.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: The Orchestrator creates `shared.FSM.Scheduler = Scheduler.new()`, but it does **not** call `:Start()` for you.
+> **Docs audit note (2026-02)**: The Orchestrator calls `Scheduler:Start()` automatically inside `RegisterComponents()`. You do **not** need to call `:Start()` manually unless you create a standalone Scheduler instance via `Scheduler.new()`.
 
 ---
 
@@ -16,8 +16,10 @@ The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures
     *   `TaskAction` (function): The code to run.
     *   `TaskExecutionDelay` (number?): Wait time before first run.
     *   `IsRecurringTask` (boolean?): If true, repeats after `Delay`.
-    *   `Priority` (number?): Execution importance (Higher = Higher Priority).
-    *   `Event` (string?): RunService event (Heartbeat, Stepped, RenderStepped).
+    *   `Priority` (number?): Execution importance (Higher = Higher Priority). Priority also shifts `NextRun` via a weighted calculation.
+    *   `Event` (string?): RunService event to bind to. Default: `"Heartbeat"`.
+        *   **Server & Client**: `Heartbeat`, `Stepped`, `PreSimulation`, `PostSimulation`, `PreAnimation`
+        *   **Client-only**: `RenderStepped`, `PreRender`
 *   **Return**: `Task?`
 
 ### `Deschedule(name)`
@@ -74,14 +76,33 @@ The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures
 
 ### `GetSyncData()`
 *   **Layer**: Server-Only
-*   **Summary**: Returns a serialized snapshot of all active tasks, history, and performance histograms for the [ServiceManager](API-Orchestrator).
+*   **Summary**: Returns a serialized snapshot of all active tasks, history, settings, last-frame stats, and per-task stats for the [ServiceManager](API-Orchestrator).
+*   **Returns**: `{ Tasks, Logs, Settings, History, LastFrameStats, TaskStats }`
 
-### `ExposeAPI()`
-*   **Layer**: Server-Only
-*   **Summary**: Creates the `SchedulerClientFunction` RemoteFunction and begins listening for authorized remote commands (e.g., from the Debug Console).
+### `GenerateKey()`
+*   **Summary**: Generates a GUID string via `HttpService:GenerateGUID(false)`.
+*   **Returns**: `string`
+
+### `PrunePool()`
+*   **Summary**: Shrinks the internal `TaskPool` to reclaim memory. Only prunes if the pool exceeds 100 objects (shrinks to 20).
+*   **Returns**: `void`
+
+### `CheckAdmin(player)`
+*   **Summary**: Returns `true` if the player is authorized to use admin-only remote commands. In Studio, always returns `true`. In production, checks `player.UserId == game.CreatorId`.
+*   **Parameters**:
+    *   `player` (Player): The player to check.
+*   **Returns**: `boolean`
+
+### `AddToHistory(taskObj, status, duration, err?)`
+*   **Summary**: Appends an entry to the ring-buffer `History` (max 100 entries). Used internally for task completion/failure tracking and by the ServiceManager sync.
+*   **Parameters**:
+    *   `taskObj` (Task): The task object.
+    *   `status` (string): `"Completed"`, `"Failed"`, or `"Cancelled"`.
+    *   `duration` (number): Elapsed execution time.
+    *   `err` (string?): Error message if failed.
 
 > [!NOTE]
-> Only Scheduler remote actions are admin-gated via `CheckAdmin`. This does not automatically secure other Orchestrator remotes.
+> `CheckAdmin` provides admin-gating only for Scheduler remote actions. It does not automatically secure other Orchestrator remotes.
 
 ---
 
@@ -99,10 +120,22 @@ The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures
 
 | Method | Role |
 | :--- | :--- |
-| `Start()` | Connects the scheduler to RunService signals. |
-| `Step(eventName)`| Internal entry point for the frame-budgeting loop. |
+| `Initialize(Util)` | Configures logger and settings from kernel. |
+| `new(settings?)` | Creates a new Scheduler instance with optional settings. |
+| `Start()` | Connects the scheduler to RunService signals (Heartbeat, Stepped, PreSimulation, PostSimulation, PreAnimation, + client: RenderStepped, PreRender). |
+| `Schedule(params)` | Adds a task to the priority min-heap. |
+| `Deschedule(name)` | Cancels a task by name. |
+| `ExecuteTask(taskOrName)` | Runs a task immediately, bypassing frame budget. |
+| `GetTask(name)` | Retrieves a task by name. |
+| `GetTaskCount()` | Returns `_taskCount` (O(1) tracking). |
+| `ResetTask(name)` | Zeroes a task's performance counters. |
 | `Clear()` | Resets the scheduler entirely. |
-| `CheckAdmin(player)`| Authorization logic for the remote API. |
+| `GetSyncData()` | Returns serializable snapshot for ServiceManager. |
+| `GenerateKey()` | Returns a GUID string. |
+| `PrunePool()` | Shrinks TaskPool to reclaim memory. |
+| `CheckAdmin(player)` | Authorization logic for remote API. |
+| `AddToHistory(task, status, duration, err?)` | Ring-buffer entry for task tracking. |
+| `Step(eventName?)` | Internal entry point for frame-budgeted execution loop. |
 
 ---
 
@@ -112,9 +145,36 @@ The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures
 local FSM = require(game:GetService("ReplicatedStorage").RBXStateMachine)
 FSM.Orchestrator:RegisterComponents()
 
--- Only required if you schedule tasks:
-shared.FSM.Scheduler:Start()
+-- Scheduler:Start() is called automatically by RegisterComponents.
+-- You can immediately schedule tasks:
+shared.FSM.Scheduler:Schedule({
+    TaskName = "MyTask",
+    TaskAction = function() print("Running!") end,
+    TaskExecutionDelay = 1,
+    IsRecurringTask = true,
+    Priority = 5,
+    Event = "Heartbeat", -- default
+})
 ```
 
 > [!NOTE]
-> **Aging Logic**: The Scheduler uses an internal `ConsecutiveDelays` counter. If a task is skipped due to budget, its "Effective Priority" increases, ensuring it eventually runs regardless of its base Priority.
+> **Aging Logic**: The Scheduler uses a **weighted priority** calculation when computing `NextRun`: `os.clock() + delay - (priority * PriorityWeight)`. Higher priority results in a smaller (earlier) timestamp in the min-heap, causing the task to be scheduled sooner. The `PriorityWeight` setting (default `0.001`) controls how aggressively priority shifts timing.
+
+---
+
+## 🏗️ Internal Mechanics
+
+### Min-Heap Per Event
+The Scheduler maintains a separate min-heap **per RunService event** (`_heaps[eventName]`). Each `Step(eventName)` call only processes tasks bound to that specific event.
+
+### Frame Budget
+Each `Step` call budgets execution to `Settings.FrameBudget` (default `0.005` seconds / 5ms). When budget is exhausted mid-batch, remaining due tasks are re-pushed into the heap for the next frame.
+
+### Lazy Removal
+When a task is descheduled, it is removed from `self.Tasks` but **not** from the heap. During `Step`, the scheduler checks `self.Tasks[t.Name] ~= t` and silently discards stale heap entries.
+
+### Task Pool
+Tasks are object-pooled via `TaskPool`. `PrunePool()` can reclaim memory if the pool grows beyond 100 objects.
+
+### Free Thread Pool
+Task execution uses a coroutine thread pool (`freeThreads`) to avoid per-task coroutine allocation.

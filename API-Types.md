@@ -15,6 +15,11 @@ This page provides the technical specification for the Luau types exported by th
 export type LogLevel = "INFO" | "WARN" | "ERROR" | "DEBUG"
 ```
 
+### `BehaviorTreeStatus`
+```lua
+export type BehaviorTreeStatus = "Success" | "Failure" | "Running"
+```
+
 ### `Disposable`
 ```lua
 export type Disposable = Instance | RBXScriptConnection | { Destroy: (any) -> () } | () -> ()
@@ -72,6 +77,8 @@ export type BaseEntity = {
     UpdateEntity: (self: BaseEntity, lockingCallerId: string?) -> boolean,
     ApplyChanges: (self: BaseEntity, changes: { [string]: any }) -> (),
     GetValidProperties: (self: BaseEntity) -> { [string]: PropertyDef },
+    Serialize: (self: BaseEntity) -> { [string]: any },
+    Deserialize: (self: BaseEntity, data: { [string]: any }) -> (),
     AcquireLock: (self: BaseEntity, callerId: string) -> boolean,
     ReleaseLock: (self: BaseEntity, callerId: string) -> boolean,
     Destroy: (self: BaseEntity) -> (),
@@ -85,9 +92,10 @@ export type BaseEntity = {
 ### `StateObject`
 ```lua
 export type StateObject = {
-    OnEnter: (fsm: any, ...any) -> (),
-    OnHeartbeat: ((fsm: any, dt: number) -> ())?,
-    OnLeave: ((fsm: any) -> ())?,
+    Machine: BaseStateMachine?,
+    OnEnter: (any, ...any) -> (),
+    OnHeartbeat: ((any, number) -> ())?,
+    OnLeave: ((any) -> ())?,
     Transitions: { Transition }?, 
 }
 ```
@@ -201,7 +209,6 @@ export type Scheduler = {
     GetTaskCount: (self: Scheduler) -> number,
     ExecuteTask: (self: Scheduler, taskOrName: string | Task) -> (),
     GetSyncData: (self: Scheduler) -> any,
-    ExposeAPI: (self: Scheduler) -> (),
     ResetTask: (self: Scheduler, name: string) -> (),
     GenerateKey: (self: Scheduler) -> string,
     Start: (self: Scheduler) -> (),
@@ -335,9 +342,69 @@ export type Orchestrator = {
     InitClientListeners: () -> (),
     StartServiceManagerAPI: () -> (),
     HandleReplication: (entityId: string, changes: {[string]: any}, schema: {[string]: any}) -> (),
+    RegisterEntityCommandCallback: (entityId: string, command: string, handler: (Player, ...any) -> ()) -> boolean,
+    RegisterServerRequestCallback: (requestName: string, handler: (Player, ...any) -> any, aSync: boolean?) -> boolean,
+    ServerCommandEntity: (entityId: string, command: string, ...any) -> (),
+    ServerRequest: (requestName: string, ...any) -> any?,
+    ServerRequestAsync: (requestName: string, ...any) -> (),
+    BroadcastEntityCommand: (requestType: string, entityId: string, ...any) -> boolean,
+    PoolEntity: (entityId: string) -> boolean,
     RegisterEventBus: (name: string) -> any,
     GetEventBus: (name: string) -> any?,
     FireEventBus: (name: string, ...any) -> (),
     AwaitEventBus: (name: string, timeout: number?) -> any?,
+    UnregisterEventBus: (name: string) -> (),
+    AttachServiceManager: () -> any?,
+}
+```
+
+---
+
+## 🏭 Factory Types
+
+### `EntityFactory`
+```lua
+export type EntityFactory = {
+    Register: (entityName: string, entityClassDefinition: any) -> (),
+    get: (entityName: string, params: { [any]: any }?) -> any,
+}
+```
+
+### `StateMachineFactory`
+```lua
+export type StateMachineFactory = {
+    Register: (stateMachineName: string, class: StateMachineClass) -> (),
+    get: (stateMachineName: string) -> StateMachineClass,
+}
+```
+
+### `StateMachineInstance`
+```lua
+export type StateMachineInstance = {
+    Id: string,
+    Name: string,
+    State: string,
+    Context: {[any]: any},
+    WaitSpan: number,
+    TransitionCount: number,
+
+    Start: (self: StateMachineInstance, params: { State: string, Args: {any}? }) -> (),
+    ChangeState: (self: StateMachineInstance, params: { Name: string, Args: {any}? }) -> (),
+    AddState: (self: StateMachineInstance, name: string, state: any, validOutcomes: {string}?) -> (),
+    AddSubMachine: (self: StateMachineInstance, name: string, subMachineClass: any, config: any) -> (),
+    Manage: (self: StateMachineInstance, object: Disposable) -> (),
+    Finish: (self: StateMachineInstance) -> (),
+    Fail: (self: StateMachineInstance, reason: string) -> (),
+    Cancel: (self: StateMachineInstance) -> (),
+    Destroy: (self: StateMachineInstance) -> (),
+}
+```
+
+### `StateMachineClass`
+```lua
+export type StateMachineClass = {
+    Extend: (definition: {[string]: any}) -> StateMachineClass,
+    new: (params: {[string]: any}) -> StateMachineInstance,
+    [any]: any,
 }
 ```

@@ -13,17 +13,37 @@ The **BaseStateMachine** is the abstract foundation for all logic controllers. I
 ### `Extend(extensionParams)`
 *   **Summary**: Factory method to create a new FSM class.
 *   **Parameters**:
-    *   `definition` (table): A table containing methods and optional defaults (e.g. `RegisterStates`, `TerminalStates`, etc.).
+    *   `extensionParams.className` (string): Display name for FSM instances.
+    *   `extensionParams.validStates` ({string}?): Optional list of allowed state names. If provided, `AddState` and `ChangeState` validate against this list.
+    *   `extensionParams.terminalStates` ({string}?): Optional list of auto-finishing states. When the FSM enters one of these states, it auto-terminates (see [Terminal States](#terminal-states) below).
+    *   `extensionParams.InitialState` (string?): Default starting state if none is provided to `Start()`. Falls back to the first entry in `validStates`.
+    *   `extensionParams.context` ({[any]: any}?): Default context values.
+    *   `extensionParams.Priority` (number?): Update frequency. Defaults to `Priorities.Render` (1).
+
+### Priority Levels
+
+The `Priority` field controls how often the FSM's `_Update` is called relative to frames:
+
+| Constant | Value | Frequency |
+| :--- | :--- | :--- |
+| `Priorities.Render` | `1` | Every frame |
+| `Priorities.High` | `2` | Every 2 frames |
+| `Priorities.Medium` | `5` | Every 5 frames |
+| `Priorities.Low` | `10` | Every 10 frames |
+| `Priorities.Background` | `30` | Every ~30 frames (~0.5s at 60fps) |
+
+Access via `BaseStateMachine.Priorities` or `shared.fsm.Factory.BaseModules.BaseStateMachine.Priorities`.
+
+When a machine's `Priority > 1`, delta time is **accumulated** across skipped frames: the `dt` passed to `_Update` / `OnHeartbeat` reflects the total elapsed time since the last execution, not just the current frame's delta. Each machine also gets a random `_offset` so that machines with the same priority don't all execute on the same frame.
 
 > [!NOTE]
-> Instances are created via `StateMachineClass.new({ Id, Name, ValidStates?, TerminalStates?, Context?, Priority? })`.
+> Instances are created via `StateMachineClass.new({ Id, Name, ValidStates?, TerminalStates?, InitialState?, Context?, Priority? })`.
 
 ### `RegisterStates()`
 *   **Summary**: **Mandatory override**. Subclasses use this to call `AddState` for every behavior in their machine.
 
 > [!NOTE]
-> The runtime tick loop for state machines is **not** the Scheduler.
-> BaseStateMachine uses a centralized `RunService.Heartbeat` connection shared by all active FSM instances.
+> When `RegisterComponents()` is called, the internal heartbeat loop is **disabled** and replaced by a Scheduler task (`"GlobalStateMachineHeartbeat"`). This means all FSM updates go through the Scheduler's frame budget system.
 
 ---
 
@@ -42,8 +62,10 @@ The **BaseStateMachine** is the abstract foundation for all logic controllers. I
     *   `subMachineClass` (class)
     *   `config`: `{ InitialState, Transitions: { OnCompleted, OnFailed, OnCancelled }, StoreReference? }`
 
-### `Start(startParams)`
-*   **Parameters**: `startParams: { State: string, Args: array? }`
+### `Start(startParams?)`
+*   **Parameters**: `startParams: { State: string?, Args: array? }?`
+*   If `State` is omitted, uses `InitialState` from the class definition. If neither is provided, logs an error and does not start.
+*   If the machine is already active, `Start()` is a no-op.
 
 #### ✅ Best Use Cases
 *   **Complex State Logic**: Using StateObjects with full lifecycle hooks for AI behaviors.
@@ -87,11 +109,22 @@ The **BaseStateMachine** is the abstract foundation for all logic controllers. I
 
 ## 🏁 Completion & Teardown
 
-### `Finish() / Fail(reason) / Cancel()`
+### `Finish() / Fail(reason?) / Cancel()`
 *   **Summary**: Terminates the machine and fires the corresponding [Signal](API-Signal).
+*   **`Fail(reason?)`**: If `reason` is omitted, it concatenates all ERROR-level log messages from the machine's history into the failure reason.
+*   **`Cancel()`**: Can be called even if the machine is not active (fires the signal regardless).
+*   All three call `_Teardown()` internally, which:
+    1. Calls `OnLeave` on the current state (if it's a StateObject).
+    2. Removes the machine from the centralized update loop.
+    3. Calls `OnCleanup()`.
+
+### `OnCleanup()`
+*   **Summary**: Virtual/abstract method called during `_Teardown()`. Override in subclasses to perform custom cleanup logic.
+*   **Note**: This is called on every terminal event (Finish, Fail, Cancel, Destroy), not just Destroy.
 
 ### `Manage(object) / Destroy()`
-*   **Summary**: Standard [Cleanup API](API-BaseEntity#cleanup--management).
+*   **`Manage(object)`**: Registers a disposable for cleanup when `Destroy()` is called.
+*   **`Destroy()`**: Calls `_Teardown()`, then cleans up all managed objects and destroys all signals. This is a permanent operation.
 
 ---
 
@@ -124,13 +157,68 @@ The **BaseStateMachine** is the abstract foundation for all logic controllers. I
 
 ---
 
+---
+
+## 🛑 Terminal States
+
+If `terminalStates` (or `TerminalStates`) is provided in the `Extend` definition, any state listed in it will automatically trigger a terminal method when entered:
+
+| State Name | Action |
+| :--- | :--- |
+| `"Failed"` | Calls `self:Fail()` |
+| `"Cancelled"` | Calls `self:Cancel()` |
+| Any other name | Calls `self:Finish()` |
+
+This allows you to define "end-states" declaratively instead of calling `Finish()`/`Fail()`/`Cancel()` manually:
+
+```lua
+local MyFSM = BaseStateMachine.Extend({
+    className = "MyFSM",
+    validStates = { "Running", "Done", "Failed" },
+    terminalStates = { "Done", "Failed" },
+})
+
+-- When the FSM enters "Done", it automatically calls Finish().
+-- When the FSM enters "Failed", it automatically calls Fail().
+```
+
+> [!NOTE]
+> Terminal states must also be in `validStates` if `validStates` is provided. If a terminal state is not in `validStates`, a warning is logged and it is skipped.
+
+---
+
+## 🔧 Static Methods
+
+### `BaseStateMachine.DisableInternalLoop()`
+*   **Summary**: Disconnects the internal `RunService.Heartbeat` connection, allowing an external driver (like the Scheduler) to call `Step()` manually. Called automatically by `RegisterComponents()`.
+
+### `BaseStateMachine.Step(dt)`
+*   **Summary**: Drives all active state machines for one tick. Iterates over all registered machines, respects priority/offset, and calls `_Update(dt)` on each.
+*   **Parameters**: `dt` (number): Delta time since last step.
+
+---
+
 ## 📋 Full Method Inventory
 
 | Method | Role |
 | :--- | :--- |
-| `Log(params)` | Logging. |
-| `_Update(dt)` | Internal Heartbeat step (centralized loop). |
-| `__index` | Context shadowing logic. |
+| `Extend(extensionParams)` | Factory: creates new FSM class |
+| `RegisterStates()` | **Must override** — register states here |
+| `Start(params?)` | Begins the FSM |
+| `ChangeState(params)` | Transitions to a new state |
+| `AddState(name, state, validOutcomes?)` | Register a state |
+| `AddSubMachine(name, class, config)` | Hierarchical FSM |
+| `Finish()` | Terminal: fires `Completed` |
+| `Fail(reason?)` | Terminal: fires `Failed` |
+| `Cancel()` | Terminal: fires `Cancelled` |
+| `OnCleanup()` | Teardown hook (override) |
+| `Manage(object)` | Register disposable for cleanup |
+| `Destroy()` | Full permanent teardown |
+| `Log(params)` | Structured logging |
+| `_Update(dt)` | Internal Heartbeat step (centralized loop) |
+| `__index` | Context shadowing logic |
+| `DisableInternalLoop()` | Static: disable internal Heartbeat |
+| `Step(dt)` | Static: manual tick driver |
 
 ---
 

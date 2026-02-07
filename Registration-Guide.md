@@ -263,3 +263,14 @@ end
 
 > [!WARNING]
 > Do not `require` implementation modules manually in your bootstrap. Let the `Orchestrator` discover and require them.
+
+---
+
+## 🔗 See Also
+
+- **[Getting Started](Getting-Started)**: Initial folder structure and bootstrap.
+- **[Quick Start](Quick-Start)**: Build a complete working example.
+- **[BaseEntity API](API-BaseEntity)**: Entity method reference.
+- **[BaseStateMachine API](API-BaseStateMachine)**: State machine method reference.
+- **[Factory API](API-Factory)**: How the registry compiler works internally.
+- **[Examples](Examples)**: Complete real-world patterns.

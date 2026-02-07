@@ -195,12 +195,14 @@ Before shipping changes:
 
 ## 📚 Test Resources
 
-Refer to the test files in `FSM/Tests/` for examples:
+The test infrastructure within `FSM/Tests/` includes:
 
-- **[Fixtures](API-Reference)**: DummyEntity, DummyFSM for testing
-- **[Mocks](API-Reference)**: Mock DataStore, RemoteEvent simulators
-- **[TestBase](API-Reference)**: Shared utilities for setup/teardown
-- **[TestRunner](API-Reference)**: Manual test orchestration
+- **Fixtures**: `DummyEntity` and `DummyFSM` — minimal entity/FSM definitions for testing.
+- **Mocks**: Mock helpers for `DataStoreService`, `RemoteEvent`, and other Roblox services.
+- **TestBase**: Shared utilities for setup, teardown, and assertion helpers.
+- **TestRunner**: Manual test orchestration script for running validation suites.
+
+See the [API Types](API-Types) page for the type definitions used in test assertions, and the [API Reference](API-Reference) for method signatures you'll verify against.
 
 ---
 

@@ -12,7 +12,7 @@ This page documents the recommended architectural patterns for building complex 
 A common question is: *How do I give my FSM access to its Entity?*
 
 ### The Strategy
-Always use the `Context` parameter during creation. The Orchestrator injects the context into both objects, and the FSM's [Property Shadowing](API-BaseStateMachine#the-property-hierarchy-shadowing) makes access seamless.
+Always use the `Context` parameter during creation. The Orchestrator injects the context into both objects, and the FSM's [Context Shadowing](API-BaseStateMachine) makes access seamless.
 
 ```lua
 -- In your Spawner Script
@@ -109,6 +109,11 @@ Memory leaks in Roblox are often caused by "Zombie Connections".
 
 Treat all client→server input as untrusted.
 
-* `Orchestrator.RegisterEntityCommand(...)` handlers must validate permissions and arguments.
+* `Orchestrator.RegisterEntityCommandCallback(...)` handlers must validate permissions and arguments.
 * Do not rely on “automatic permission validation” for entity commands; it is not provided by the framework.
 * Prefer server-authoritative state changes: clients request, servers verify, then servers commit via `UpdateEntity()`.
+
+---
+
+> [!TIP]
+> For complete working examples of these patterns, see the [Examples & Cookbook](Examples) page. For common questions, see [FAQ](FAQ).

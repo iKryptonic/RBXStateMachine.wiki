@@ -48,7 +48,7 @@ end
 **Cause**: Usually a budget overrun in the **Scheduler**.
 **Fix**: 
 1.  Increase `FSM.Settings.Scheduler.FrameBudget`.
-2.  Enable `WarnOnLongThreadExecutions`.
+2.  Enable `FSM.Settings.Logger.DebuggingEnabled` to see task execution logs.
 3.  Look for `while true do` loops in your states that don't yield.
 
 ### 3. Transition Loops
@@ -69,3 +69,8 @@ It provides:
 *   **Live Graphs**: See which state is currently active.
 *   **Memory Usage**: Monitor the number of active vs pooled entities.
 *   **Scheduler Throughput**: See how much of your frame budget is being consumed in real-time.
+
+---
+
+> [!TIP]
+> For common error messages and their solutions, see the [FAQ & Troubleshooting](FAQ) page. For framework terminology, see the [Glossary](Glossary).

@@ -39,7 +39,7 @@ The kernel-subsystem approach enables several optimizations:
 
 1. **Centralized FSM ticking**: Instead of each NPC running `while true do wait()`, BaseStateMachine instances register into a shared `RunService.Heartbeat` connection
 2. **Optional background scheduling**: The Scheduler can batch non-FSM background work under a frame budget (when started)
-2. **Lazy Replication**: Entity changes are batched and sent once per frame, not per mutation
+3. **Lazy Replication**: Entity changes are batched and sent once per frame, not per mutation
 3. **Pooling**: The Orchestrator can pool inactive entities/FSMs for instant reuse
 4. **GC Cooperation**: Centralized teardown ensures proper cleanup order, reducing garbage collection spikes
 
@@ -63,7 +63,7 @@ graph TD
 The single source of truth for component discovery and networking.
 
 ### 2. BaseStateMachine (Brain)
-Pure logical控制器 (Controller). Deterministic and transition-safe.
+Pure logical controller. Deterministic and transition-safe.
 
 ### 3. BaseEntity (Body)
 Authoritative schema-driven data proxy.

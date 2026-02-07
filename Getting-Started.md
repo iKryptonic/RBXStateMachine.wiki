@@ -55,3 +55,12 @@ FSM.Orchestrator:RegisterComponents()
 > - `ReplicatedStorage/Entity/`
 > - `ReplicatedStorage/StateMachine/`
 > No separate registry file is required.
+
+---
+
+## 🔜 Next Steps
+
+- **[5-Minute Quick Start](Quick-Start)**: Build your first "Spinning Part" agent with step-by-step code.
+- **[Registration Guide](Registration-Guide)**: Learn the full entity/FSM definition patterns in depth.
+- **[Examples & Cookbook](Examples)**: Complete real-world patterns (doors, NPCs, persistence).
+- **[Glossary](Glossary)**: Look up any unfamiliar framework terms.

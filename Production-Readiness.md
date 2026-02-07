@@ -14,7 +14,7 @@ RBXStateMachine ships with a ServiceManager RemoteFunction and several RemoteEve
 ### What is and is not permission-checked
 
 - **Scheduler remote actions** are admin-gated via `Scheduler:CheckAdmin(player)`.
-- **Entity commands** (`Orchestrator.RegisterEntityCommand` + client `ServerCommandEntity`) are **not** permission-checked by the framework.
+- **Entity commands** (`Orchestrator.RegisterEntityCommandCallback` + client `ServerCommandEntity`) are **not** permission-checked by the framework.
 
 ### Required pattern: validate inside your handler
 
@@ -77,3 +77,13 @@ State machines do not depend on Scheduler ticks; BaseStateMachine has its own ce
 - [ ] Entity schema marks only necessary fields `Replicate`
 - [ ] Persistence keys are stable and scoped appropriately
 - [ ] No long-lived locks without timeouts/failsafes
+
+---
+
+## 🔗 See Also
+
+- **[Best Practices](Best-Practices)**: Recommended architectural patterns.
+- **[Debugging & Logging](Debugging)**: Diagnostic strategies and tools.
+- **[FAQ](FAQ)**: Common questions and error reference.
+- **[Settings](API-Settings)**: Full configuration reference.
+- **[Examples](Examples)**: Secure command handling example.

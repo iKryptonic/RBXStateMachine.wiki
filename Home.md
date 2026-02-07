@@ -41,9 +41,10 @@ The Pulse handles **performance**. In a game with 500 NPCs, running logic for ev
 1.  **[Installation Guide](Getting-Started)**: Set up the folder structure and bootstrap code
 2.  **[5-Minute Quick Start](Quick-Start)**: Build your first "Spinning Part" agent
 3.  **[Registration Guide](Registration-Guide)**: Learn how to define entities and state machines
-4.  **Practice**: Build a simple door with open/close states
+4.  **[Examples & Cookbook](Examples)**: Study the Door example and build your own
 5.  **[BaseEntity API](API-BaseEntity)**: Understand entity data management
 6.  **[BaseStateMachine API](API-BaseStateMachine)**: Understand state transitions
+7.  **[Glossary](Glossary)**: Look up any unfamiliar terms
 
 **Goal**: By the end, you should be able to create simple entities with basic state machines.
 
@@ -74,8 +75,9 @@ The Pulse handles **performance**. In a game with 500 NPCs, running logic for ev
 3.  **[Types](API-Types)**: Full TypeScript-style type definitions for strict mode
 4.  **Read the source code**: Study FSM folder structure for internals
 5.  **[Testing](Tests)**: Study the test suite to understand edge cases
-6.  **Build extensions**: Custom factory loaders, pooling systems, A* integration
-7.  **Contribute**: Submit improvements to the framework
+6.  **[FAQ & Troubleshooting](FAQ)**: Deep dive into tricky edge cases
+7.  **Build extensions**: Custom factory loaders, pooling systems, A* integration
+8.  **Contribute**: Submit improvements to the framework
 
 **Goal**: Become a framework expert and contributor.
 
@@ -88,11 +90,13 @@ Jump directly to what you need:
 | Need | Go To |
 |------|-------|
 | Method signatures | [API Reference](API-Reference) |
-| Use case examples | Any API page (BaseEntity, BaseStateMachine, etc.) |
+| Use case examples | [Examples & Cookbook](Examples) |
 | Configuration options | [Settings](API-Settings) |
-| Troubleshooting | [Architecture](Architecture#troubleshooting) or [Tests](Tests#troubleshooting-tests) |
-| Migration guides | [EntityPersistence - Versioning](API-EntityPersistence#data-versioning--migration-strategy) |
-| Performance tuning | [Scheduler API](API-Scheduler) + [Architecture - Scheduler](Architecture#4-scheduler-the-pulse) |
+| Troubleshooting | [FAQ & Troubleshooting](FAQ) or [Debugging](Debugging) |
+| Framework terminology | [Glossary](Glossary) |
+| Migration guides | [Data Versioning & Migrations](Versioning) |
+| Performance tuning | [Scheduler API](API-Scheduler) + [Architecture](Architecture) |
+| Production checklist | [Production Readiness](Production-Readiness) |
 
 ---
 

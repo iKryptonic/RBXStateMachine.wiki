@@ -15,7 +15,7 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
     1. Creates `shared.FSM` and assigns `shared.FSM.Settings` from `FSM/Orchestrator/Core/Settings.luau`.
     2. Auto-discovers entity and state-machine modules via the built-in `Factory` by scanning **ReplicatedStorage/Entity/** and **ReplicatedStorage/StateMachine/**.
     3. Populates `shared.Entity` and `shared.StateMachine` from `Factory.GetAll(...)`.
-    4. Requires **all ModuleScripts** in those folders (excluding the registry module) via `Factory.LoadSubclasses()` so your implementation modules can attach methods.
+    4. Requires **all ModuleScripts** in those folders (excluding the registry module) via `Factory.CompileFolder()` so your implementation modules can attach methods.
     5. Server: initializes persistence and starts the ServiceManager remote API.
     6. Client: wires client listeners and pulls an initial entity snapshot.
 *   **Return**: `void`
@@ -87,20 +87,29 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
 
 ## 📡 Networking Methods (Client-Server)
 
-### `RegisterEntityCommand(entityId, command, handler)`
-*   **Layer**: Server-Only
+### `RegisterEntityCommandCallback(entityId, command, handler)`
+*   **Layer**: Shared (registers on both server and client)
 *   **Summary**: Registers a callback for a specific command sent to an entity.
 *   **Parameters**:
     *   `entityId` (string): The ID of the target entity.
     *   `command` (string): The name of the command to listen for.
     *   `handler` (function): Logic to run. Signature: `(Player, ...any) -> ()`.
+*   **Return**: `true`
 
-### `RegisterRequestHandler(requestName, handler)`
+> [!NOTE]
+> The wiki previously referenced this as `RegisterEntityCommand`. The actual exported method on the Orchestrator is `RegisterEntityCommandCallback`.
+
+### `RegisterServerRequestCallback(requestName, handler, aSync?)`
 *   **Layer**: Server-Only
-*   **Summary**: Registers a callback for a request/response (RemoteFunction) call.
+*   **Summary**: Registers a callback for a request/response call from clients.
 *   **Parameters**:
     *   `requestName` (string): Unique identifier for this request type.
     *   `handler` (function): Logic to run. Must return a value. Signature: `(Player, ...any) -> any`.
+    *   `aSync` (boolean?): If `true`, the callback is registered as asynchronous (fires via RemoteEvent, no return value). If `false` or omitted, registered as synchronous (invoked via RemoteFunction, returns result to client).
+*   **Return**: `true`
+
+> [!NOTE]
+> The wiki previously referenced this as `RegisterRequestHandler`. The actual exported method on the Orchestrator is `RegisterServerRequestCallback`.
 
 ### `ServerCommandEntity(entityId, command, ...)`
 *   **Layer**: Client-Only
@@ -110,18 +119,71 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
     *   `command` (string): command name.
     *   `...` (any): Arguments to pass to the handler.
 
-### `Request(requestName, ...)`
+### `ServerRequest(requestName, ...)`
 *   **Layer**: Client-Only
-*   **Summary**: Sends a yielding request to the server and returns the result.
+*   **Summary**: Sends a **synchronous** (yielding) request to the server and returns the result. Uses the `RemoteFunction` internally.
 *   **Parameters**:
     *   `requestName` (string): request id.
     *   `...` (any): Arguments for the handler.
 *   **Return**: `any?` (The response from the server).
 
+### `ServerRequestAsync(requestName, ...)`
+*   **Layer**: Client-Only
+*   **Summary**: Sends an **asynchronous** (fire-and-forget) request to the server. Uses the `RemoteEvent` internally.
+*   **Parameters**:
+    *   `requestName` (string): request id.
+    *   `...` (any): Arguments for the handler.
+*   **Return**: `void`
+
+### `BroadcastEntityCommand(requestType, entityId, ...)`
+*   **Layer**: Server-Only
+*   **Summary**: Broadcasts a command to all connected clients for a given entity via `EntityCommandEvent:FireAllClients()`.
+*   **Parameters**:
+    *   `requestType` (string): The command/action type to broadcast.
+    *   `entityId` (string): The entity this command targets.
+    *   `...` (any): Additional arguments.
+*   **Return**: `true`
+
 > [!CAUTION]
 > **Security model (important)**:
 > - `ServerCommandEntity(...)` dispatches to your registered handler **without built-in permission checks**. Your handler must validate the `Player` and all inputs.
 > - Scheduler remote actions are admin-gated (`Scheduler:CheckAdmin`), but this does **not** apply to entity command handlers.
+> - `ServerRequestAsync` does **not** return a value — use `ServerRequest` for request/response patterns.
+
+---
+
+## 🏗️ Entity Lifecycle Details
+
+### How `CreateEntity` Works Internally
+
+When `CreateEntity` is called, the following sequence occurs:
+
+1. **Resolve class** — if `EntityClass` is a string, it resolves via `Factory.Get("Entity", name)`.
+2. **Check existing** — if an entity with the same `EntityId` already exists, it is returned immediately.
+3. **Check pool** — if the entity class has pooled instances, one is recycled: its data is cleared, context is re-applied, and it is re-registered.
+4. **Construct** — a new entity is instantiated via `EntityClass.new(...)`. `GetContext()` is called if implemented.
+5. **Inject context** — context table entries are applied via `SetContext()`.
+6. **Load persistence** — if `Persistent = true`, the `PersistenceManager` loads saved state.
+7. **Wire replication** — on the server, `StateUpdated` is connected to `BroadcastEntityUpdate()`. Rate-limited replication uses a deferred loop respecting the entity's `Definition.Replication.RateLimit`.
+8. **Broadcast creation** — server broadcasts `"OnEntityCreated"` to all clients.
+9. **Wire destruction** — `Destroyed` signal triggers save (if persistent), broadcast, and registry cleanup.
+
+### Entity Replication Configuration
+
+Entities can define replication settings in their definition:
+
+```lua
+return {
+    Name = "MyEntity",
+    Schema = { ... },
+    Replication = {
+        Enabled = true,    -- Whether replication is active (default: true)
+        RateLimit = 0,     -- Max updates per second (0 = immediate, no throttle)
+    }
+}
+```
+
+When `RateLimit > 0`, changes are batched and sent at the specified interval instead of immediately.
 
 ---
 
@@ -130,13 +192,11 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
 ### `PoolEntity(entityId)`
 *   **Layer**: Shared
 *   **Summary**: Deactivates an entity and puts it into a class-specific object pool for reuse.
-*   **Effect**: Clears registered command handlers for that ID.
+*   **Effect**: Sets `IsValid` to `false`, unregisters the entity from the active registry, broadcasts `"OnEntityPooled"` to clients, and moves it to the pool keyed by class name.
+*   **Return**: `true` on success, `false` if entity not found.
 
-### `GetPooledEntity(params)`
-*   **Layer**: Shared
-*   **Summary**: Retrieves an inactive entity from the pool or creates a new one if the pool is empty.
-*   **Parameters**: (Same as `CreateEntity`)
-*   **Return**: `Entity?`
+> [!NOTE]
+> `GetPooledEntity` is **not** a separate public method. When you call `CreateEntity` with a class that has pooled entities available, the pool is automatically checked and a recycled entity is returned if one is available. You do not need to call a separate method to retrieve pooled entities.
 
 ### `SyncEntitiesFromServer()`
 *   **Layer**: Client-Only (Internal)
@@ -157,6 +217,62 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
 *   **Summary**: Yields until the specified bus is registered. Prevents initialization race conditions.
 *   **Return**: `Signal?`
 
+### `GetEventBus(name)`
+*   **Summary**: Returns an existing event bus by name, or `nil` if not registered.
+*   **Parameters**:
+    *   `name` (string): The name of the event bus to retrieve.
+*   **Return**: `Signal?`
+
+### `UnregisterEventBus(name)`
+*   **Summary**: Removes an event bus by name. Does not fire listeners or clean up connections — the Signal is simply dereferenced.
+*   **Parameters**:
+    *   `name` (string): The name of the event bus to remove.
+*   **Return**: `void`
+
+---
+
+## 🔧 Internal / Advanced Methods
+
+### `InitClientListeners()`
+*   **Layer**: Client-Only (Internal)
+*   **Summary**: Wires up the client replication pipeline and pulls an initial entity snapshot from the server. Called automatically by `RegisterComponents()` on the client.
+
+### `StartServiceManagerAPI()`
+*   **Layer**: Server-Only (Internal)
+*   **Summary**: Creates the ServiceManager RemoteFunction and begins listening for authorized remote commands. Called automatically by `RegisterComponents()` on the server. Exposed as a public wrapper primarily for tests or manual startup.
+
+### `HandleReplication(entityId, changes, schema)`
+*   **Layer**: Client-Only (Internal)
+*   **Summary**: Processes incoming replication data from the server. Creates client-side entity proxies if they don't exist, applies delta changes, and invokes `ApplyChanges` on the entity.
+*   **Parameters**:
+    *   `entityId` (string): The ID of the entity being updated.
+    *   `changes` ({[string]: any}): The delta property changes.
+    *   `schema` ({[string]: any}): The entity's schema definition.
+
+### `AttachServiceManager()`
+*   **Layer**: Client-Only
+*   **Summary**: Legacy shim for attaching the ServiceManager. This is now handled automatically by `RegisterComponents()`. If called manually, it will attempt to bootstrap if needed and return the ServiceManager entity.
+*   **Return**: `Entity?` (The ServiceManager entity, or `nil` if ServiceManager is disabled.)
+
+### `SyncEntitiesFromServer()`
+*   **Layer**: Client-Only (Internal)
+*   **Summary**: Manually triggers a full snapshot request from the server to ensure local data parity.
+
+---
+
+## 📈 Scheduler Auto-Start Behavior
+
+The `RegisterComponents()` call **does** create and auto-start the scheduler:
+
+1. `Orchestrator.Scheduler = Core.Scheduler.new()` — creates the scheduler instance.
+2. `Orchestrator.Scheduler:Start()` — connects the scheduler to RunService events.
+3. The BaseStateMachine's internal heartbeat loop is **disabled** and replaced with a scheduler task (`"GlobalStateMachineHeartbeat"`).
+
+The scheduler is accessible at `shared.fsm.Scheduler` after bootstrap.
+
+> [!NOTE]
+> The internal scheduler `FrameBudget` default is `0.005` (5ms), not the `0.015` from `Settings.Scheduler.FrameBudget`. To use the settings value, call `shared.fsm.Scheduler:Initialize(shared.fsm.Settings.Scheduler)`.
+
 ---
 
 ## 📋 Full Method Inventory
@@ -175,12 +291,20 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
 | `CancelStateMachine(id)` | Cleanup | `(id: string)` |
 | `CancelAll()` | Cleanup | `()` |
 | `RetryStateMachine(id)` | Recovery | `(id: string)` |
-| `RegisterEntityCommand(id, cmd, handler)` | Networking | `(string, string, (Player, ...any)->())` |
-| `RegisterRequestHandler(name, handler)` | Networking | `(string, (Player, ...any)->any)` |
+| `RegisterEntityCommandCallback(id, cmd, handler)` | Networking | `(string, string, (Player, ...any)->())` |
+| `RegisterServerRequestCallback(name, handler, aSync?)` | Networking | `(string, (Player, ...any)->any, boolean?)` |
 | `ServerCommandEntity(id, cmd, ...)` | Networking | `(string, string, ...any)` |
-| `Request(name, ...)` | Networking | `(string, ...any)` |
+| `ServerRequest(name, ...)` | Networking | `(string, ...any)` |
+| `ServerRequestAsync(name, ...)` | Networking | `(string, ...any)` |
+| `BroadcastEntityCommand(type, id, ...)` | Networking | `(string, string, ...any)` |
 | `RegisterEventBus(name)` | Events | `(string)` |
+| `GetEventBus(name)` | Events | `(string)` |
 | `FireEventBus(name, ...)` | Events | `(string, ...any)` |
 | `AwaitEventBus(name, timeout?)` | Events | `(string, number?)` |
+| `UnregisterEventBus(name)` | Events | `(string)` |
 | `PoolEntity(id)` | Pooling | `(string)` |
-| `GetPooledEntity(params)` | Pooling | `CreateEntity params` |
+| `AttachServiceManager()` | Client | `()` |
+| `InitClientListeners()` | Internal (Client) | `()` |
+| `StartServiceManagerAPI()` | Internal (Server) | `()` |
+| `HandleReplication(id, changes, schema)` | Internal (Client) | `(string, table, table)` |
+| `SyncEntitiesFromServer()` | Internal (Client) | `()` |

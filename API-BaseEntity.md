@@ -9,6 +9,14 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 
 ## 🔧 Core Methods
 
+### `Extend(extensionParams)`
+*   **Layer**: Internal/Factory
+*   **Summary**: Creates a new Entity subclass (class table) from a definition. Called internally by the Factory during compilation.
+*   **Parameters**:
+    *   `extensionParams.Name` (string): Entity class name.
+    *   `extensionParams.Schema` ({[string]: PropertyDef}?): Optional schema definition.
+*   **Return**: Subclass table with a `.new` constructor.
+
 ### `new(params, class?)`
 *   **Layer**: Internal/Shared
 *   **Summary**: Creates the proxy object.
@@ -16,6 +24,7 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
     *   `params.Name` (string): Entity class name.
     *   `params.Instance` (Instance): The underlying Roblox object.
     *   `params.OwnerId` (string?): Optional owner metadata.
+    *   `params.Context` (table?): Optional initial context table.
     *   `class` (table?): The subclass defining methods.
 
 ### `UpdateEntity(lockingCallerId?)`
@@ -27,6 +36,19 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 
 > [!NOTE]
 > `UpdateEntity()` is a **fast-fail** API: it logs an ERROR message and returns `false` if any precondition fails (destroyed, lock mismatch, no pending changes, or immutable).
+
+### Properties
+
+| Property | Type | Description |
+| :--- | :--- | :--- |
+| `Name` | `string` | The display name of the entity. |
+| `ClassName` | `string` | The class definition name (from `Definition.Name`). Falls back to `Name`. |
+| `Instance` | `Instance` | The underlying Roblox Instance being managed. |
+| `IsValid` | `boolean` | Whether the entity is active (not destroyed/pooled). |
+| `OwnerId` | `string?` | The ID of the system that owns/created this entity. |
+| `Version` | `number` | Incremented on each successful `UpdateEntity()` commit. Used for replication ordering. |
+| `StateUpdated` | `Signal` | Fired when `UpdateEntity()` successfully commits (receives the changes table). |
+| `Destroyed` | `Signal` | Fired when the entity is destroyed. |
 
 ### `AcquireLock(callerId)`
 *   **Layer**: Shared
@@ -51,10 +73,46 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 
 ### `SetContext(key, value)`
 *   **Summary**: Stores non-schema, non-replicated data on the proxy.
-*   **Shortcut**: You can also use `entity({ Key = Value })`.
+*   **Shortcut**: You can also use `entity({ Key = Value })` via the `__call` metamethod.
+
+### `__call` Syntax: `entity({ Key = Value })`
+*   **Summary**: Entities support function-call syntax for batch-setting context values.
+*   **Example**:
+    ```lua
+    entity({ DamageMultiplier = 1.5, IsVulnerable = true })
+    ```
+*   **Behavior**: Iterates the provided table and calls `SetContext(key, value)` for each entry.
+*   **Return**: The context table that was passed in.
 
 ### `Serialize() / Deserialize(data)`
 *   **Summary**: Handles the conversion of persistent schema fields into a Lua table for saving/loading.
+*   **`Serialize()`**: Returns a table containing only schema properties marked with `Persist = true`.
+*   **`Deserialize(data)`**: Loads values from a table into the entity, only applying keys that exist in the schema and are marked `Persist = true`.
+
+### `GetRawData()`
+*   **Summary**: Returns the internal committed data table directly (not the pending changes). This allows fast lookups without going through the proxy `__index` chain.
+*   **Return**: `{ [string]: any }` — the raw data table.
+
+> [!CAUTION]
+> Do not mutate the table returned by `GetRawData()` directly. Always use property assignment + `UpdateEntity()` for state changes.
+
+### Property Access Resolution Order
+
+When you access `entity.SomeKey`, the proxy resolves the value in this order:
+
+1. **Cache** — recently-set values (cleared on commit)
+2. **Class methods** — subclass methods, then BaseEntity methods
+3. **Pending changes** — staged but uncommitted values
+4. **Committed data** — authoritative data table
+5. **Context** — non-schema metadata
+6. **Schema instance read** — attempts `Instance[key]` via pcall
+7. **Core properties** — `IsValid`, `Name`, `ClassName`, `OwnerId`, `Instance`, `Version`
+
+When you write `entity.SomeKey = value`, the proxy:
+1. Validates the key exists in the Schema.
+2. Validates the type matches `PropertyDef.Type`.
+3. Stores the value in the **Pending** table (not yet committed).
+4. Values are committed only when `UpdateEntity()` is called.
 
 ---
 
@@ -83,6 +141,9 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 
 ### `OnCleanup()`
 *   **Summary**: Abstract method. Subclasses should override this for custom teardown logic.
+
+> [!NOTE]
+> Internally, the base class method is named `Cleanup()`. However, the pattern documented throughout the framework (and recommended for subclasses) is `OnCleanup()`. The `Destroy()` method calls `self:Cleanup()` on the base class. If your subclass defines `OnCleanup()`, it will be resolved via the metatable and called during teardown.
 
 ### `Destroy()`
 *   **Summary**: Fully cleans up the entity, disconnects internal ancestry listeners, and clears all `:Manage()` objects.
@@ -141,13 +202,53 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
 
 ---
 
+## 🧠 Advanced: StaticInit Hook
+
+Entity and StateMachine module scripts can export a `StaticInit(Util)` function. If present, it is called during Factory compilation **before** the class is extended. This allows modules to access framework internals (Logger, Signal, Settings) at load time.
+
+```lua
+-- In your Entity module:
+local MyEntity = { ... }
+
+function MyEntity.StaticInit(Util)
+    -- Access the framework's Logger, Signal, Settings, etc.
+    MyEntity._logger = Util.Logger.new({ Name = "MyEntity" })
+end
+
+return MyEntity
+```
+
+---
+
+## 📜 Instance Ancestry Listener
+
+When an entity is created with an Instance that has `AncestryChanged`, the entity automatically listens for removal. If the Instance is removed from the game tree (parent becomes `nil`), the entity calls `Destroy()` automatically. This ensures entities are cleaned up if their Instance is removed externally.
+
+---
+
 ## 📋 Full Method Inventory
 
 | Method | Role |
 | :--- | :--- |
-| `Log(params)` | [Logging API](API-Orchestrator#logging) |
-| `GetValidProperties` | Returns the Schema table. |
-| `__tostring` | Debug representation. |
+| `Extend(extensionParams)` | Factory: creates new Entity class |
+| `new(params, class?)` | Internal constructor |
+| `UpdateEntity(lockingCallerId?)` | Commits pending changes |
+| `ApplyChanges(changes)` | **Override required** for mutability |
+| `AcquireLock(callerId)` | Entity locking |
+| `ReleaseLock(callerId)` | Entity unlocking |
+| `DefineSchema(schema)` | Set schema definition |
+| `SetContext(key, value)` | Store context data |
+| `Serialize()` | Export persistent data |
+| `Deserialize(data)` | Import persistent data |
+| `GetRawData()` | Direct data table access |
+| `GetValidProperties()` | Returns the Schema table |
+| `Manage(object)` | Register disposable for cleanup |
+| `OnCleanup()` / `Cleanup()` | Custom teardown hook |
+| `Destroy()` | Full teardown |
+| `GetContext(params)` | Optional creation hook |
+| `Log(params)` | [Logger API](API-Logger) |
+| `__tostring` | Debug representation |
+| `__call({ Key = Value })` | Batch context setter |
 
 > [!CAUTION]
 > **Immutability**: By default, Entities are immutable unless you override `ApplyChanges`. Attempting to call `UpdateEntity` without an `ApplyChanges` override will **log an error and return `false`** (it does not throw).
