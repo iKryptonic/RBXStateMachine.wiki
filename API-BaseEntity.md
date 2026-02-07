@@ -3,7 +3,7 @@
 The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validated Proxy" for a physical Roblox Instance.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: This page reflects `FSM/Orchestrator/Factory/BaseEntity.luau`.
+> **Docs audit note (2026-02)**: This page reflects `FSM/Orchestrator/Core/Factory/BaseEntity.luau`.
 
 ---
 

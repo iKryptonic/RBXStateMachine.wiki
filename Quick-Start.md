@@ -16,7 +16,7 @@ local FSM = require(ReplicatedStorage.RBXStateMachine)
 FSM.Orchestrator:RegisterComponents()
 ```
 
-### 🏗️ Step 1: Entity Registry
+### 🏗️ Step 1: Entity Module
 ```lua
 return {
     SpinPart = {
@@ -27,11 +27,11 @@ return {
 ```
 
 > [!NOTE]
-> The registry defines schema + replication. Behavior is attached in an implementation ModuleScript.
+> Place this module in `ReplicatedStorage/Entity/`. The Factory auto-discovers it -- no separate registry file is needed.
 
 ### 🧩 Step 1b: Entity Implementation (required for mutation)
 
-Create a ModuleScript under `ReplicatedStorage/Entity` (next to `EntityRegistry`) that attaches methods:
+Create a ModuleScript under `ReplicatedStorage/Entity/` that attaches methods:
 
 ```lua
 local SpinPart = shared.Entity.SpinPart

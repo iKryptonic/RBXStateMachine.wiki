@@ -147,7 +147,7 @@ FSM.Orchestrator:RegisterComponents()
 
 -- Test 1: Schema validation
 print("Test: Schema validation...")
--- The framework compiles schema from registries (ReplicatedStorage/Entity/EntityRegistry).
+-- The framework auto-discovers entity modules from ReplicatedStorage/Entity/.
 -- For ad-hoc validation, prefer writing a small fixture registry + implementation module,
 -- then install it into ReplicatedStorage and call RegisterComponents().
 

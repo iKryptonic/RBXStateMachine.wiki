@@ -3,10 +3,10 @@
 Detailed patterns for defining and loading components.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: The current framework version uses the built-in `Factory` in `FSM/Orchestrator/Factory/init.luau`.
+> **Docs audit note (2026-02)**: The current framework version uses the built-in `Factory` in `FSM/Orchestrator/Core/Factory/init.luau`.
 > - `Orchestrator:RegisterComponents()` takes **no parameters**.
-> - Registries are loaded from **ReplicatedStorage/Entity/EntityRegistry** and **ReplicatedStorage/StateMachine/StateMachineRegistry**.
-> - After compiling registries, the Factory `require`s **every ModuleScript** in those folders (excluding the registry module). Those modules are where you attach methods.
+> - Entity and state-machine modules are auto-discovered from **ReplicatedStorage/Entity/** and **ReplicatedStorage/StateMachine/**.
+> - The Factory `require`s **every ModuleScript** in those folders. Those modules define both schema and behavior.
 
 <details>
 <summary>🔰 <b>Beginner: What is the Registry-Implementation Split?</b></summary>
@@ -27,7 +27,7 @@ return NPC
 
 **RBXStateMachine** (separated):
 ```lua
--- EntityRegistry.luau (ONLY data definition)
+-- Entity module (e.g. NPCEntity.luau) — schema + behavior in one file
 {
     NPC = {
         Schema = {
@@ -146,10 +146,10 @@ Orchestrator:RegisterComponents()
 ```
 
 **How it works**:
-1. Factory requires `ReplicatedStorage/Entity/EntityRegistry` and `ReplicatedStorage/StateMachine/StateMachineRegistry`.
+1. Factory auto-discovers all ModuleScripts in `ReplicatedStorage/Entity/` and `ReplicatedStorage/StateMachine/`.
 2. Compiles class proxies and assigns them into `shared.Entity` / `shared.StateMachine`.
-3. Requires all sibling ModuleScripts in those folders (excluding the registry module).
-4. Those modules attach methods by mutating `shared.Entity.X` / `shared.StateMachine.Y`.
+3. Requires all ModuleScripts in those folders.
+4. Those modules define both schema and behavior.
 </details>
 
 <details>

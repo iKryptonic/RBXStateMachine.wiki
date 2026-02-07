@@ -3,7 +3,7 @@
 Dynamic configuration for the framework's internal systems.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: `shared.FSM.Settings` is assigned from `FSM/Orchestrator/Settings.luau` during `Orchestrator:RegisterComponents()`.
+> **Docs audit note (2026-02)**: `shared.FSM.Settings` is assigned from `FSM/Orchestrator/Core/Settings.luau` during `Orchestrator:RegisterComponents()`.
 
 ---
 
@@ -14,7 +14,7 @@ Dynamic configuration for the framework's internal systems.
 | `WarnOnLongThreadExecutions`| `true` | Log overhead warnings. |
 
 > [!NOTE]
-> The Scheduler instance also has its own `Scheduler.Settings` defaults in `FSM/Orchestrator/Scheduler.luau`.
+> The Scheduler instance also has its own `Scheduler.Settings` defaults in `FSM/Orchestrator/Core/Scheduler/init.luau`.
 > The Orchestrator does **not** automatically apply `shared.FSM.Settings.Scheduler` to the scheduler instance.
 > If you want to use `Settings.luau` values, call `shared.FSM.Scheduler:Initialize(shared.FSM.Settings.Scheduler)` (before `:Start()`).
 
@@ -27,10 +27,10 @@ Dynamic configuration for the framework's internal systems.
 ## 📡 Remote Names
 These are defined in `shared.FSM.Settings.StaticStrings`:
 
-*   `ServiceManagerEventName`: `"ServiceManagerEvent"`
-*   `ServiceManagerRemoteName`: `"ServiceManagerRemote"`
-*   `EntityUpdateRemoteName`: `"EntityUpdateRemote"`
-*   `EntityCommandRemoteName`: `"EntityCommandRemote"`
+*   `OrchestratorEventName`: `"OrchestratorEvent"`
+*   `OrchestratorFunctionName`: `"OrchestratorFunction"`
+*   `EntityUpdateEventName`: `"EntityUpdateEvent"`
+*   `EntityCommandEventName`: `"EntityCommandEvent"`
 *   `ResetDataStoreAccessCountTaskName`: `"ResetDataStoreAccessCount"`
 
 ---

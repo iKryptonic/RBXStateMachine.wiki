@@ -50,5 +50,5 @@ Maintenance tracker for documentation parity.
 
 ### Remaining work (tracked)
 
-- Expand the Types reference page to match `FSM/Orchestrator/Types.luau` exactly.
+- Expand the Types reference page to match `FSM/Orchestrator/Core/Types.luau` exactly.
 - Spot-check smaller reference pages for drift (e.g., DataStoreHandler / EntityPersistence wording).

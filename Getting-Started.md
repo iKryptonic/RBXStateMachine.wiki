@@ -11,10 +11,8 @@ Setup the directory structure for your project.
 ```text
 ReplicatedStorage
 ├── Entity/
-│   ├── EntityRegistry.luau
 │   └── MyEntity.luau
 └── StateMachine/
-    ├── StateMachineRegistry.luau
     └── MyAI.luau
 ```
 
@@ -48,11 +46,12 @@ FSM.Orchestrator:RegisterComponents()
 ---
 
 ## 🏗️ 3. Workflow
-1.  Define the **Registry** (Data Interface).
-2.  Write the **Implementation** (Methods/Logic).
-3.  The **Orchestrator** compiles them at runtime.
+1.  Define your **Entity / StateMachine module** (schema + behavior in a single ModuleScript).
+2.  Place it in the appropriate folder (`ReplicatedStorage/Entity/` or `ReplicatedStorage/StateMachine/`).
+3.  The **Orchestrator** auto-discovers and compiles them at runtime.
 
 > [!NOTE]
-> The built-in `Factory` expects these exact folders:
-> - `ReplicatedStorage/Entity` with `EntityRegistry`
-> - `ReplicatedStorage/StateMachine` with `StateMachineRegistry`
+> The built-in `Factory` auto-discovers all ModuleScripts in:
+> - `ReplicatedStorage/Entity/`
+> - `ReplicatedStorage/StateMachine/`
+> No separate registry file is required.

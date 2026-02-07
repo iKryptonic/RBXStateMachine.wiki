@@ -4,7 +4,7 @@
 The **BaseStateMachine** is the abstract foundation for all logic controllers. It manages time, priority-based updates, and transition safety.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: This page reflects `FSM/Orchestrator/Factory/BaseStateMachine.luau`.
+> **Docs audit note (2026-02)**: This page reflects `FSM/Orchestrator/Core/Factory/BaseStateMachine.luau`.
 
 ---
 

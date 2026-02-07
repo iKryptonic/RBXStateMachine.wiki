@@ -109,6 +109,6 @@ Memory leaks in Roblox are often caused by "Zombie Connections".
 
 Treat all client→server input as untrusted.
 
-* `Orchestrator.RegisterCommandHandler(...)` handlers must validate permissions and arguments.
+* `Orchestrator.RegisterEntityCommand(...)` handlers must validate permissions and arguments.
 * Do not rely on “automatic permission validation” for entity commands; it is not provided by the framework.
 * Prefer server-authoritative state changes: clients request, servers verify, then servers commit via `UpdateEntity()`.

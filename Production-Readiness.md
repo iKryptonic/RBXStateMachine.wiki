@@ -14,7 +14,7 @@ RBXStateMachine ships with a ServiceManager RemoteFunction and several RemoteEve
 ### What is and is not permission-checked
 
 - **Scheduler remote actions** are admin-gated via `Scheduler:CheckAdmin(player)`.
-- **Entity commands** (`Orchestrator.RegisterCommandHandler` + client `SendCommand`) are **not** permission-checked by the framework.
+- **Entity commands** (`Orchestrator.RegisterEntityCommand` + client `ServerCommandEntity`) are **not** permission-checked by the framework.
 
 ### Required pattern: validate inside your handler
 
@@ -38,9 +38,9 @@ On both server and client:
 
 What it does:
 
-- Compiles registries from `ReplicatedStorage/Entity/EntityRegistry` and `ReplicatedStorage/StateMachine/StateMachineRegistry`
+- Auto-discovers entity and state-machine modules from `ReplicatedStorage/Entity/` and `ReplicatedStorage/StateMachine/`
 - Populates `shared.Entity` and `shared.StateMachine`
-- Requires all non-registry ModuleScripts in those folders (implementation attachment)
+- Requires all ModuleScripts in those folders (implementation attachment)
 - Server: starts ServiceManager API and persistence wiring
 - Client: attaches replication listeners and pulls an entity snapshot
 

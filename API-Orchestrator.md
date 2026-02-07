@@ -3,7 +3,7 @@
 The **Orchestrator** is the microkernel of the framework. It manages the lifecycle of all entities and state machines, facilitates networking between client and server, and provides a global event bus for decoupling modules.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: This page was updated to reflect the current behavior of `FSM/Orchestrator/init.luau` and `FSM/Orchestrator/Factory/init.luau`.
+> **Docs audit note (2026-02)**: This page was updated to reflect the current behavior of `FSM/Orchestrator/init.luau` and `FSM/Orchestrator/Core/Factory/init.luau`.
 
 ---
 
@@ -12,8 +12,8 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
 ### `RegisterComponents()`
 *   **Layer**: Shared (Server & Client)
 *   **Summary**: Bootstraps the framework (idempotent). Internally calls `Initialize()` which:
-    1. Creates `shared.FSM` and assigns `shared.FSM.Settings` from `FSM/Orchestrator/Settings.luau`.
-    2. Compiles registries via the built-in `Factory` by reading **ReplicatedStorage/Entity/EntityRegistry** and **ReplicatedStorage/StateMachine/StateMachineRegistry**.
+    1. Creates `shared.FSM` and assigns `shared.FSM.Settings` from `FSM/Orchestrator/Core/Settings.luau`.
+    2. Auto-discovers entity and state-machine modules via the built-in `Factory` by scanning **ReplicatedStorage/Entity/** and **ReplicatedStorage/StateMachine/**.
     3. Populates `shared.Entity` and `shared.StateMachine` from `Factory.GetAll(...)`.
     4. Requires **all ModuleScripts** in those folders (excluding the registry module) via `Factory.LoadSubclasses()` so your implementation modules can attach methods.
     5. Server: initializes persistence and starts the ServiceManager remote API.
@@ -87,7 +87,7 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
 
 ## 📡 Networking Methods (Client-Server)
 
-### `RegisterCommandHandler(entityId, command, handler)`
+### `RegisterEntityCommand(entityId, command, handler)`
 *   **Layer**: Server-Only
 *   **Summary**: Registers a callback for a specific command sent to an entity.
 *   **Parameters**:
@@ -102,7 +102,7 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
     *   `requestName` (string): Unique identifier for this request type.
     *   `handler` (function): Logic to run. Must return a value. Signature: `(Player, ...any) -> any`.
 
-### `SendCommand(entityId, command, ...)`
+### `ServerCommandEntity(entityId, command, ...)`
 *   **Layer**: Client-Only
 *   **Summary**: Sends a fire-and-forget command to an entity on the server.
 *   **Parameters**:
@@ -120,7 +120,7 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
 
 > [!CAUTION]
 > **Security model (important)**:
-> - `SendCommand(...)` dispatches to your registered handler **without built-in permission checks**. Your handler must validate the `Player` and all inputs.
+> - `ServerCommandEntity(...)` dispatches to your registered handler **without built-in permission checks**. Your handler must validate the `Player` and all inputs.
 > - Scheduler remote actions are admin-gated (`Scheduler:CheckAdmin`), but this does **not** apply to entity command handlers.
 
 ---
@@ -175,9 +175,9 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
 | `CancelStateMachine(id)` | Cleanup | `(id: string)` |
 | `CancelAll()` | Cleanup | `()` |
 | `RetryStateMachine(id)` | Recovery | `(id: string)` |
-| `RegisterCommandHandler(id, cmd, handler)` | Networking | `(string, string, (Player, ...any)->())` |
+| `RegisterEntityCommand(id, cmd, handler)` | Networking | `(string, string, (Player, ...any)->())` |
 | `RegisterRequestHandler(name, handler)` | Networking | `(string, (Player, ...any)->any)` |
-| `SendCommand(id, cmd, ...)` | Networking | `(string, string, ...any)` |
+| `ServerCommandEntity(id, cmd, ...)` | Networking | `(string, string, ...any)` |
 | `Request(name, ...)` | Networking | `(string, ...any)` |
 | `RegisterEventBus(name)` | Events | `(string)` |
 | `FireEventBus(name, ...)` | Events | `(string, ...any)` |

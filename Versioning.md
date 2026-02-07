@@ -25,7 +25,7 @@ The framework currently defaults to `version = 1`. You can leverage this metadat
 ## 🔄 Migration Strategies
 
 ### 1. The "Default Value" Strategy (Soft Migration)
-The simplest way to handle new fields is to define defaults in your `EntityRegistry`.
+The simplest way to handle new fields is to define defaults in your entity module.
 *   If a property exists in the Schema but is missing from the loaded data, the framework simply won't overwrite the default value.
 *   **Best for**: Adding new features that didn't exist before.
 

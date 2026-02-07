@@ -3,7 +3,7 @@
 This page provides the technical specification for the Luau types exported by the framework.
 
 > [!IMPORTANT]
-> **Source of truth**: `FSM/Orchestrator/Types.luau`.
+> **Source of truth**: `FSM/Orchestrator/Core/Types.luau`.
 > This page is intended to mirror that file’s exported types. If there is ever a mismatch, trust the code.
 
 ---

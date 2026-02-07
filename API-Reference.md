@@ -8,9 +8,9 @@
 *   `GetEntity(id)` / `GetStateMachine(id)`
 *   `GetEntities()` / `GetStateMachines()`
 *   `DeleteEntity(id)` / `CancelStateMachine(id)`
-*   `RegisterCommandHandler(id, cmd, h)` (Server)
+*   `RegisterEntityCommand(id, cmd, h)` (Server)
 *   `RegisterRequestHandler(name, h)` (Server)
-*   `SendCommand(id, cmd, ...)` (Client)
+*   `ServerCommandEntity(id, cmd, ...)` (Client)
 *   `Request(name, ...)` (Client)
 *   `PoolEntity(id)` / `GetPooledEntity(params)`
 *   `RegisterEventBus(name)` / `FireEventBus(name, ...)` / `AwaitEventBus(name, timeout?)`
