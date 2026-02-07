@@ -41,4 +41,3 @@
 *   [Debugging & Logging](Debugging)
 *   [FAQ & Troubleshooting](FAQ)
 *   [Testing & Validation](Tests)
-*   [API Completeness Checklist](API-Completeness-Checklist)
