@@ -11,10 +11,10 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
 
 ### `RegisterComponents()`
 *   **Layer**: Shared (Server & Client)
-*   **Summary**: Bootstraps the framework (idempotent). Internally calls `Initialize()` which:
-    1. Creates `shared.FSM` and assigns `shared.FSM.Settings` from `FSM/Orchestrator/Core/Settings.luau`.
-    2. Auto-discovers entity and state-machine modules via the built-in `Factory` by scanning **ReplicatedStorage/Entity/** and **ReplicatedStorage/StateMachine/**.
-    3. Populates `shared.Entity` and `shared.StateMachine` from `Factory.GetAll(...)`.
+*   **Summary**: Bootstraps the framework (idempotent). Safe to call concurrently — uses an `_initializing` flag to prevent re-entrant initialization. Internally calls `Initialize()` which:
+    1. Creates `shared.fsm` and assigns `shared.fsm.Settings` from `FSM/Orchestrator/Core/Settings.luau`.
+    2. Auto-discovers entity and state-machine modules via the built-in `Factory` by scanning all game descendants for folders named **Entity/Entities** or **StateMachine/StateMachines**.
+    3. Populates `Orchestrator.Entities` and `Orchestrator.StateMachines` (accessible via `shared.fsm.Entities`) from `Factory.GetAll(...)`.
     4. Requires **all ModuleScripts** in those folders (excluding the registry module) via `Factory.CompileFolder()` so your implementation modules can attach methods.
     5. Server: initializes persistence and starts the ServiceManager remote API.
     6. Client: wires client listeners and pulls an initial entity snapshot.
@@ -187,6 +187,15 @@ When `RateLimit > 0`, changes are batched and sent at the specified interval ins
 
 ---
 
+## 🔄 Recovery
+
+### `RetryStateMachine(stateMachineId)`
+*   **Layer**: Shared
+*   **Summary**: Retries a failed or cancelled state machine by destroying the old instance and creating a new one of the same class.
+*   **Behavior**: Deep-clones the old SM's context before destroying it, preventing stale references in the new SM. The old SM is unregistered and destroyed before the new one is created.
+
+---
+
 ## 🏊 Advanced Management
 
 ### `PoolEntity(entityId)`
@@ -200,7 +209,7 @@ When `RateLimit > 0`, changes are batched and sent at the specified interval ins
 
 ### `SyncEntitiesFromServer()`
 *   **Layer**: Client-Only (Internal)
-*   **Summary**: Manually triggers a full snapshot request from the server to ensure local data parity.
+*   **Summary**: Manually triggers a full snapshot request from the server to ensure local data parity. The server snapshot is sanitized — only `Replicate = true` fields are included. Client-side entities receive initial data from the server snapshot via `InitialData`, and any buffered `_pendingUpdates` are drained in version order after entity creation.
 
 ---
 
@@ -237,9 +246,15 @@ When `RateLimit > 0`, changes are batched and sent at the specified interval ins
 *   **Layer**: Client-Only (Internal)
 *   **Summary**: Wires up the client replication pipeline and pulls an initial entity snapshot from the server. Called automatically by `RegisterComponents()` on the client.
 
+> [!NOTE]
+> These are internal operations executed inline during `Initialize()`. They are NOT exposed as public methods on the Orchestrator table.
+
 ### `StartServiceManagerAPI()`
 *   **Layer**: Server-Only (Internal)
-*   **Summary**: Creates the ServiceManager RemoteFunction and begins listening for authorized remote commands. Called automatically by `RegisterComponents()` on the server. Exposed as a public wrapper primarily for tests or manual startup.
+*   **Summary**: Creates the ServiceManager RemoteFunction and begins listening for authorized remote commands. Called automatically by `RegisterComponents()` on the server.
+
+> [!NOTE]
+> This is an internal operation executed inline during `Initialize()`. It is NOT exposed as a public method on the Orchestrator table.
 
 ### `HandleReplication(entityId, changes, schema)`
 *   **Layer**: Client-Only (Internal)
@@ -249,6 +264,21 @@ When `RateLimit > 0`, changes are batched and sent at the specified interval ins
     *   `changes` ({[string]: any}): The delta property changes.
     *   `schema` ({[string]: any}): The entity's schema definition.
 
+#### Client-Side Validation
+
+Incoming entity updates are validated against the schema:
+*   **Unknown fields** (not in schema) are dropped with a `WARN` log.
+*   **Type mismatches** are dropped with a `WARN` log (except `Type = "any"` which accepts all types).
+*   **Version ordering**: Out-of-order packets (where `_v ≤ current Version`) are silently discarded.
+*   **Version gap warning**: If the entity version jumps by more than 1 (e.g., v3 → v5), a `WARN` is logged indicating lossy replication.
+
+> [!NOTE]
+> This is an internal operation executed inline during `Initialize()`. It is NOT exposed as a public method on the Orchestrator table.
+
+### `_pendingUpdates` Buffer
+
+Client-side entity updates that arrive **before** the entity has been created on the client are buffered in `Orchestrator._pendingUpdates[entityId]` (capped at 64 entries per entity). When the entity is eventually created — via `SyncEntitiesFromServer()` or `OnEntityCreated` — the buffer is drained in version order and applied.
+
 ### `AttachServiceManager()`
 *   **Layer**: Client-Only
 *   **Summary**: Legacy shim for attaching the ServiceManager. This is now handled automatically by `RegisterComponents()`. If called manually, it will attempt to bootstrap if needed and return the ServiceManager entity.
@@ -256,7 +286,7 @@ When `RateLimit > 0`, changes are batched and sent at the specified interval ins
 
 ### `SyncEntitiesFromServer()`
 *   **Layer**: Client-Only (Internal)
-*   **Summary**: Manually triggers a full snapshot request from the server to ensure local data parity.
+*   **Summary**: Manually triggers a full snapshot request from the server. Snapshots are sanitized (only `Replicate = true` fields). Client entities receive server data via `InitialData`, and any buffered `_pendingUpdates` are drained after creation.
 
 ---
 

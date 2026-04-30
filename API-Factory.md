@@ -8,7 +8,7 @@ The registry compiler used by `Orchestrator:RegisterComponents()`.
 
 You typically don’t call Factory methods directly unless you’re building tooling, debugging registry compilation, or doing advanced dynamic class loading.
 
-The Orchestrator uses Factory to compile registry definitions into runtime-friendly class tables and then exposes them on `shared.Entity.*` and `shared.StateMachine.*`.
+The Orchestrator uses Factory to compile registry definitions into runtime-friendly class tables and then exposes them on `shared.fsm.Entities.*` and `shared.fsm.StateMachines.*`.
 
 | Method | Signature | Description |
 | :--- | :--- | :--- |
@@ -49,7 +49,8 @@ The Orchestrator uses Factory to compile registry definitions into runtime-frien
 | :--- | :--- | :--- | :--- | :--- |
 | `EntityClass` | `string \| class` | ✅ | — | Name or class table of the entity definition. |
 | `EntityId` | `string?` | — | GUID | Unique identifier. Auto-generated if omitted. |
-| `Context` | `{ [any]: any }?` | — | `{}` | Context table injected via `SetContext()`. |
+| `Context` | `{ [any]: any }?` | — | `{}` | Context table injected via `SetContext()`. Cloned before use — the caller's original table is not mutated. |
+| `InitialData` | `{ [string]: any }?` | — | `nil` | Pre-populates entity `Data` before `GetContext` runs. Only schema-valid keys are accepted; `_v` is extracted and synced to `Version`. Also used for pool-reused entities. |
 | `Persistent` | `boolean?` | — | `false` | If `true`, loads/saves state via PersistenceManager. |
 | `PersistenceKey` | `string?` | — | `EntityId` | Custom DataStore key for persistence. |
 
@@ -84,6 +85,23 @@ Definition = {
 
 Only properties with `Replicate = true` in the schema are sent to clients.
 
+> [!IMPORTANT]
+> **Security**: `OnEntityCreated` broadcasts are sanitized — only schema fields marked `Replicate = true` are included in the `InitialData` sent to clients. Internal or non-replicated fields are never exposed.
+
+---
+
+## 🔄 Pool Reuse Reset
+
+When a pooled entity is reused via `CreateEntity`, the following fields are fully reset:
+
+* `IsValid` restored to `true`
+* `Data`, `Pending`, `_cache`, `Context`, and `_pendingKeys` cleared
+* `EntityLocked` reset to `false`
+* `Version` reset to `0`
+* `StateUpdated` and `Destroyed` signals destroyed and recreated
+* `Context` re-populated from `params.Context`
+* If `InitialData` is provided, it is applied (excluding `_v`, which syncs to `Version`)
+
 ---
 
 ## ⚙️ CreateStateMachine
@@ -94,16 +112,20 @@ Only properties with `Replicate = true` in the schema are sent to clients.
 | :--- | :--- | :--- | :--- | :--- |
 | `StateMachineClass` | `string \| class` | ✅ | — | Name or class table of the FSM definition. |
 | `StateMachineId` | `string?` | — | GUID | Unique identifier. Auto-generated if omitted. |
-| `Context` | `{ [any]: any }?` | — | `{}` | Context table passed to `FSMClass.new()`. |
+| `Context` | `{ [any]: any }?` | — | `{}` | Context table passed to `FSMClass.new()`. Cloned before use — the caller's original table is not mutated. |
+| `AutoStart` | `boolean?` | — | `true` | If `true` (default), the SM is auto-started after creation. Set to `false` to defer `Start()`. |
+| `InitialState` | `string?` | — | — | If provided, forwarded to `Start({ State = InitialState })`. |
 
 ### Lifecycle
 
 1. **Resolve Class** — String → compiled class via `Factory.Get("StateMachine", name)`.
 2. **Check Registry** — If SM ID already exists, returns the existing instance.
 3. **Instantiate** — `StateMachineClass.new(context)`.
-4. **Register** — `Registry.RegisterStateMachine(smId, sm)`.
-5. **Auto-Cleanup** — Connects `Completed`, `Failed`, `Cancelled` signals → unregister + `Destroy()`.
-6. **State Replication** — (Server, if `ServiceManager.Enabled`) Subscribes to `StateChanged` → broadcasts via `NetworkManager.BroadcastEntityCommand("SyncClient", smId, "ApplyStateMachineStateChanged", newState)`.
+4. **Inject `Context.FSM`** — `newSM.Context.FSM = newSM` is set so BehaviorTree leaves and other consumers can reach the FSM via context.
+5. **Register** — `Registry.RegisterStateMachine(smId, sm)`.
+6. **Auto-Cleanup** — Connects `Completed`, `Failed`, `Cancelled` signals → unregister + `Destroy()`.
+7. **State Replication** — (Server, if `ServiceManager.Enabled`) Subscribes to `StateChanged` → broadcasts via `NetworkManager.BroadcastEntityCommand("SyncClient", smId, "ApplyStateMachineStateChanged", newState)`.
+8. **Auto-Start** — Unless `AutoStart = false`, calls `Start()` (or `Start({ State = InitialState })` if `InitialState` is provided).
 
 ---
 
@@ -123,8 +145,8 @@ Folders are identified by name aliases:
 ### Compilation Process
 
 1. Each `ModuleScript` is `require()`'d.
-2. If it has an `Initialize(Util)` method, that is called first.
-3. The returned table is passed through `CompileClass()` which calls `Base.Extend(definition)`.
+2. If it has a `StaticInit(Util)` method, that is called first. Otherwise, `Initialize(Util)` is tried as a fallback.
+3. The returned table is passed through `CompileClass()` which **clones the definition** before modification (protecting user module tables), then calls `Base.Extend(definition)`.
 4. Additional methods/properties on the module table are mixed into the compiled subclass.
 5. The result is stored in `CompiledClasses[configKey][className]`.
 

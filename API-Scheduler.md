@@ -54,8 +54,16 @@ The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures
 
 ## ⚙️ Administration & Sync
 
-### `Initialize(settings?)`
-*   **Summary**: Configures the scheduler's [Performance Management](API-Settings#scheduler-settings).
+### `Initialize(Util)`
+*   **Summary**: Static module initializer. Configures the scheduler's logger and [Performance Management](API-Settings#scheduler-settings) from the kernel object. This is a static module method, not an instance method.
+
+### `Stop()`
+*   **Summary**: Disconnects every RunService connection held in `self._connections` (`Heartbeat`, `Stepped`, `PreSimulation`, `PostSimulation`, `PreAnimation`, and on the client `RenderStepped`/`PreRender`).
+*   **Behavior**: Resets `self._connections = {}`. Pending tasks remain in their heaps and `self.Tasks`; they simply stop being executed until `Start()` is called again. Logs an `INFO` line `"Scheduler stopped."`.
+*   **Use Cases**: Test teardown, shutting down a standalone Scheduler instance, or pausing all scheduling temporarily.
+
+> [!NOTE]
+> All logging methods throughout the Scheduler use a nil-safe pattern: `self.Logger or Scheduler.Logger`. This ensures logging works even if the instance logger hasn't been assigned yet (e.g., before `Initialize`).
 
 #### ✅ Best Use Cases
 *   **Emergency Operations**: Critical fixes or corrections that can't wait.
@@ -112,7 +120,10 @@ The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures
 *   **Summary**: Zeroes out the execution time and run count data for a specific task.
 
 ### `GetTaskCount()`
-*   **Summary**: Returns the number of currently tracked tasks in the heap.
+*   **Summary**: Returns `self._taskCount`, an O(1) counter of currently scheduled tasks. The counter is incremented on `Schedule()`, decremented on `Deschedule()`, on completion of non-recurring tasks, and on `Schedule()` overwrite (re-scheduling under the same `TaskName`).
+
+> [!NOTE]
+> `TaskStats` and `LastFrameStats` are initialized immediately in `new()` — they are available right after construction without needing `Step()` to run first.
 
 ---
 
@@ -122,14 +133,15 @@ The **Scheduler** is a high-performance, frame-budgeted task manager. It ensures
 | :--- | :--- |
 | `Initialize(Util)` | Configures logger and settings from kernel. |
 | `new(settings?)` | Creates a new Scheduler instance with optional settings. |
-| `Start()` | Connects the scheduler to RunService signals (Heartbeat, Stepped, PreSimulation, PostSimulation, PreAnimation, + client: RenderStepped, PreRender). |
+| `Start()` | Connects the scheduler to RunService signals (Heartbeat, Stepped, PreSimulation, PostSimulation, PreAnimation, + client: RenderStepped, PreRender). Connections are stored in `self._connections`. |
+| `Stop()` | Disconnects all RunService connections and clears `self._connections`. |
 | `Schedule(params)` | Adds a task to the priority min-heap. |
 | `Deschedule(name)` | Cancels a task by name. |
 | `ExecuteTask(taskOrName)` | Runs a task immediately, bypassing frame budget. |
 | `GetTask(name)` | Retrieves a task by name. |
 | `GetTaskCount()` | Returns `_taskCount` (O(1) tracking). |
 | `ResetTask(name)` | Zeroes a task's performance counters. |
-| `Clear()` | Resets the scheduler entirely. |
+| `Clear()` | Resets the scheduler entirely: clears `Tasks`, `_heaps`, `History`, resets `_taskCount` to 0, resets `_historyIndex`, and reinitializes `TaskStats` and `LastFrameStats`. |
 | `GetSyncData()` | Returns serializable snapshot for ServiceManager. |
 | `GenerateKey()` | Returns a GUID string. |
 | `PrunePool()` | Shrinks TaskPool to reclaim memory. |
@@ -147,7 +159,7 @@ FSM.Orchestrator:RegisterComponents()
 
 -- Scheduler:Start() is called automatically by RegisterComponents.
 -- You can immediately schedule tasks:
-shared.FSM.Scheduler:Schedule({
+shared.fsm.Scheduler:Schedule({
     TaskName = "MyTask",
     TaskAction = function() print("Running!") end,
     TaskExecutionDelay = 1,
@@ -168,7 +180,15 @@ shared.FSM.Scheduler:Schedule({
 The Scheduler maintains a separate min-heap **per RunService event** (`_heaps[eventName]`). Each `Step(eventName)` call only processes tasks bound to that specific event.
 
 ### Frame Budget
-Each `Step` call budgets execution to `Settings.FrameBudget` (default `0.005` seconds / 5ms). When budget is exhausted mid-batch, remaining due tasks are re-pushed into the heap for the next frame.
+Each `Step` call budgets execution to `Settings.FrameBudget` (default `0.005` seconds / 5ms when constructed via `Scheduler.new()` with no settings). When budget is exhausted mid-batch, remaining due tasks are re-pushed into the heap for the next frame. The aging coefficient `PriorityWeight` defaults to `0.001`.
+
+### Connection vs Task Tracking
+Two separate tables are maintained:
+
+* `self._connections` — RunService connections keyed by event name (`Heartbeat`, `Stepped`, ...). Managed by `Start()` / `Stop()`.
+* `self._running` — Tasks that are currently mid-execution, keyed by `TaskName`. Managed by `_internalExecute`.
+
+These are kept distinct so that a user task named `"Heartbeat"` cannot collide with the framework's `Heartbeat` RunService connection.
 
 ### Lazy Removal
 When a task is descheduled, it is removed from `self.Tasks` but **not** from the heap. During `Step`, the scheduler checks `self.Tasks[t.Name] ~= t` and silently discards stale heap entries.
