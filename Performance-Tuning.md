@@ -1,270 +1,320 @@
 # Performance Tuning
-Five concrete levers for controlling CPU cost, replication bandwidth, and memory allocation.
+
+How to tune scheduler cost, FSM cadence, entity replication, and dashboard-driven profiling in the current runtime.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: This page reflects `FSM/Orchestrator/Core/Scheduler/init.luau`, `FSM/Orchestrator/Core/Scheduler/PerformanceManager.luau`, `FSM/Orchestrator/Core/Factory/BaseStateMachine.luau` (Priority + frame skipping), and `FSM/Orchestrator/Core/Settings.luau` (default `FrameBudget = 0.015`).
+> This page is based on `Core/Settings.luau`, `Core/Scheduler/*`, `BaseStateMachine.luau`, `Factory/init.luau`, and `ServiceManager` profiling/insight modules.
 
 ---
 
-## 🎯 Overview
+## 1. Measure first, then tune
 
-RBXStateMachine is designed to run efficiently at scale, but the defaults are conservative. A single-player experience and a 200-NPC server have very different requirements. Understanding the five performance levers — frame budget, FSM priority, task pool sizing, replication batching, and entity pooling — lets you tune the system precisely for your workload.
+RBXStateMachine already ships with multiple performance surfaces:
 
-The Scheduler is the primary cost center: it drives all recurring tasks (including FSM `Step` calls) on a frame-budgeted min-heap. The FSM priority system adds a second level of control: each machine declares how many frames it skips between updates. Together, these two mechanisms let you pack thousands of state machines onto a single server without saturating the main thread.
+- `Scheduler.PerformanceManager:GetStatsSnapshot()`
+- `Scheduler:GetThreadPoolStats()`
+- ServiceManager `TASKS`
+- ServiceManager `PROFILER`
+- ServiceManager `INSIGHTS`
+- per-FSM `Perf` fields
 
-Use `PerformanceManager:GetStatsSnapshot()` to get per-task runtime data and identify actual hot spots before making changes. Always measure first.
+Use those before changing priorities, budgets, or replication settings.
 
 ---
 
-## 📚 Concepts / Patterns
+## 2. Frame budget: the scheduler's top-level limit
 
-### Pattern 1: FrameBudget
-
-`FrameBudget` (in `Settings.Scheduler`, default **0.015 s = 15 ms**) is the wall-clock time the Scheduler is allowed to spend per frame executing tasks. When the budget is exhausted mid-frame, unfinished tasks are pushed back to the min-heap and deferred to the next frame.
+The current repo settings default to:
 
 ```lua
--- Settings.luau (your project's copy)
-return {
-    Scheduler = {
-        FrameBudget = 0.010  -- tighten to 10ms on a busy server
-    },
-    -- ...
+Scheduler = {
+    FrameBudget = 0.015,
 }
 ```
 
-**Tradeoff chart:**
+That means the shared scheduler is allowed to spend about **15 ms per frame** executing scheduled work.
 
-| FrameBudget | Headroom for Roblox engine | Max throughput | Risk |
-|---|---|---|---|
-| 5 ms | Highest — plenty of room for physics, rendering | Low | Task starvation on spiky workloads |
-| 10 ms | Comfortable for most experiences | Medium | Acceptable for most servers |
-| **15 ms (default)** | **Moderate** | **High** | Suitable when other server workload is light |
-| 20 ms+ | Tight — can cause frame drops on loaded servers | Very high | Not recommended without profiling |
+### Important nuance
+
+`Scheduler.new()` has an internal fallback of `0.005` if no initialized settings are available, but the normal Orchestrator bootstrap path initializes the scheduler from `Core/Settings.luau`, so the practical default for this repo is **15 ms**.
+
+### How budget exhaustion behaves
+
+When the scheduler runs out of frame budget:
+
+- it stops executing additional tasks for the current frame
+- remaining tasks stay in the heap
+- work resumes on the next frame
+
+### Tuning advice
+
+| Budget | Use when | Tradeoff |
+| --- | --- | --- |
+| `0.005` | heavy experiences with lots of non-framework work | safest for engine headroom, lowest scheduler throughput |
+| `0.010` | most active multiplayer servers | good compromise |
+| `0.015` | default repo behavior / moderate workloads | higher throughput, less headroom |
+| `0.020+` | only after real profiling proves safe | easiest way to hide hot code without fixing it |
+
+---
+
+## 3. FSM priority controls cadence, not importance labels
+
+`BaseStateMachine.Priorities` currently defines:
+
+- `Render = 1`
+- `High = 2`
+- `Medium = 5`
+- `Low = 10`
+- `Background = 30`
+
+Lower numeric values update more often.
+
+### Practical cadence at ~60 FPS
+
+| Priority | Approx cadence | Good for |
+| --- | --- | --- |
+| `Render` | every frame | local-player critical behavior, render-coupled effects |
+| `High` | every 2 frames | responsive combat logic |
+| `Medium` | every 5 frames | general AI |
+| `Low` | every 10 frames | ambient world logic |
+| `Background` | every 30 frames | low-urgency timers, distant simulation |
+
+### Important behavior
+
+Skipped time is accumulated. A background FSM does not “lose” time; it receives a larger `dt` when its turn arrives.
+
+### Recommended mapping
+
+- **player-local responsiveness** → `Render`
+- **authoritative combat AI** → `High`
+- **standard NPCs** → `Medium`
+- **ambient/world simulation** → `Low` or `Background`
 
 > [!CAUTION]
-> Total server frame time is ~33 ms at 30 FPS. A 15 ms budget leaves only 18 ms for physics, Roblox engine, and your other scripts. On a server running Humanoids and pathfinding, 10 ms is safer.
+> Do not use `Render` as the default for everything. It is the easiest way to create silent scale problems.
 
-### Pattern 2: FSM Priority levels
+---
 
-Each FSM declares a `Priority` that controls how many frames it skips between `Step` calls. Priorities are defined as constants on `BaseStateMachine.Priorities`:
+## 4. Avoid expensive work in the hot path
 
-| Priority name | Value | Update cadence at 60 fps | Typical use case |
-|---|---|---|---|
-| `Render` | 1 | Every frame (~60/s) | Player character, camera, real-time effects |
-| `High` | 2 | Every 2 frames (~30/s) | Active combat AI, physics-driven objects |
-| `Medium` | 5 | Every 5 frames (~12/s) | Patrol AI, general NPC behavior |
-| `Low` | 10 | Every 10 frames (~6/s) | Ambient NPCs, distant AI |
-| `Background` | 30 | Every 30 frames (~2/s) | Idle NPCs, cooldown timers, world state |
+The hottest paths are usually:
 
-```lua
-local PatrolFSM = BaseStateMachine.Extend({
-    className  = "PatrolFSM",
-    validStates = { "Walk", "Wait", "Alert" },
-    Priority   = BaseStateMachine.Priorities.Medium,  -- ~12 updates/sec
-})
-```
+- render/high-priority FSM `OnHeartbeat`
+- recurring scheduler tasks
+- frequent entity commits with replication
+- dashboard-heavy development sessions with lots of live telemetry
 
-Delta time is **accumulated** across skipped frames. A `Background` FSM that skips 29 frames receives `dt ≈ 0.5 s` on its next `OnHeartbeat` call — it does not miss time, it receives it in bulk.
+### High-impact fixes
 
-**Capacity rule of thumb at 60 fps with 15 ms budget:**
+- move heavy one-shot setup into `OnEnter`
+- keep `OnHeartbeat` small and branch-light
+- avoid repeated `WaitForChild` / expensive hierarchy scans per update
+- cache runtime references in `GetContext()`
+- use `ScheduleTransition()` instead of custom timer closures
+- push low-urgency work into lower-priority FSMs or recurring scheduler tasks
 
-- `Render` (Priority 1): ≈ **250 FSMs** if each `OnHeartbeat` averages ≤ 60 µs
-- `Medium` (Priority 5): ≈ **1 250 FSMs** (same budget, 5× fewer updates)
-- `Background` (Priority 30): ≈ **5 000 FSMs** (same budget, 30× fewer updates)
+### Especially important for `Render`
 
-These are rough estimates. Measure with `GetStatsSnapshot()`.
+Render-priority FSMs run inline through `BaseStateMachine.Step(dt)`. Yields or expensive work there have immediate user-facing cost.
 
-### Pattern 3: Per-task profiling with `PerformanceManager`
+---
 
-Every `Scheduler` instance owns a `PerformanceManager`. Call `GetStatsSnapshot()` to get a per-task breakdown:
+## 5. Use entity replication deliberately
+
+Server-side entity updates replicate only fields marked:
 
 ```lua
--- Returns { [taskName] = { Runs: number, Avg: number, Max: number } }
-local stats = Scheduler.PerformanceManager:GetStatsSnapshot()
-
-for name, s in pairs(stats) do
-    print(string.format(
-        "[%s] runs=%d  avg=%.3fms  max=%.3fms",
-        name, s.Runs, s.Avg * 1000, s.Max * 1000
-    ))
-end
+Replicate = true
 ```
 
-- `Runs` — total times this task has executed since last `ResetTask`.
-- `Avg` — average wall-clock time per execution (seconds). Multiply by 1000 for ms.
-- `Max` — worst-case single execution time.
+Anything else stays server-local.
 
-Use `Max` to detect spiky tasks that occasionally blow the budget; use `Avg` to estimate steady-state load.
+### First tuning lever: replicate fewer fields
 
-### Pattern 4: Scheduler load math
+Only replicate values clients actually need.
 
-Before deploying, estimate whether your task mix fits within the budget:
+Good replicated fields:
 
-```
-Budget utilization = Σ(task_avg_s × executions_per_frame) ≤ FrameBudget
-```
+- `Health`
+- `IsOpen`
+- `CurrentAnimation`
+- `Tint`
 
-Example for a 200-NPC server:
+Poor replicated fields:
 
-```
-200 NPC FSMs × 0.00005 s avg × (1/5 frames) = 0.002 s = 2 ms per frame
-1 replication task × 0.0008 s avg × 1 = 0.0008 s = 0.8 ms per frame
-Total ≈ 2.8 ms   (well within 15 ms budget)
-```
+- server-only scratch tables
+- temporary pathfinding intermediates
+- references the client can derive locally
 
-If the estimate exceeds the budget, either lower priority (skip more frames), reduce per-update work, or increase FrameBudget after verifying headroom.
+### Second tuning lever: `Replication.RateLimit`
 
-### Pattern 5: Replication batching
-
-Entity state changes are queued in `ReplicationState.Pending` and flushed as a single network event per entity per frame. You can further reduce bandwidth by setting a rate limit in the entity's `Definition.Replication`:
+In the current factory implementation, rate-limited entity replication uses:
 
 ```lua
-local ProjectileEntity = {
-    Name = "ProjectileEntity",
-    Definition = {
-        Replication = {
-            Enabled   = true,
-            RateLimit = 0.05,  -- max one replication event per 50ms per entity
-        }
-    },
-    Schema = {
-        Position = { Type = "Vector3", Replicate = true },
-    },
+local interval = 1 / entityRateLimit
+```
+
+That means `RateLimit` is effectively **updates per second**, not “seconds between updates”.
+
+Example:
+
+```lua
+Replication = {
+    Enabled = true,
+    RateLimit = 20,
 }
 ```
 
-For projectiles that update every frame, a 50 ms rate limit cuts replication events from 60/s to 20/s with almost no visible impact on clients.
+means “send at most about 20 packets per second for this entity”.
 
-### Pattern 6: Pool warmup for burst workloads
+### Third tuning lever: batch semantics
 
-Pre-populate pools at server start so the first burst of `CreateEntity` calls hits the pool instead of the constructor. See [Pooling Strategy](Pooling-Strategy) for the full pattern.
+When rate limiting is active, replicated changes are buffered into `ReplicationState.Pending` and sent together when the interval opens.
+
+That means frequent small updates to the same entity can collapse into fewer packets.
+
+---
+
+## 6. Pool bursty entities instead of thrashing allocations
+
+The factory and registry support entity pooling. Pooling is most useful when you create and destroy many similar transient entities:
+
+- bullets
+- hitboxes
+- temporary interactables
+- effect controllers
+
+Benefits:
+
+- lower allocation churn
+- fewer GC spikes
+- less constructor/setup overhead during bursts
+
+Use pooling when object lifetime is short and class shape is stable.
+
+---
+
+## 7. Read the actual performance surfaces
+
+### 7.1 Scheduler snapshot
 
 ```lua
--- In a server Script, before the round starts:
-for i = 1, 40 do
-    local e = Orchestrator.CreateEntity({ EntityClass = BulletEntity, EntityId = "BulletWarm_" .. i })
-    if e then Orchestrator.PoolEntity("BulletWarm_" .. i) end
+local stats = Orchestrator.Scheduler.PerformanceManager:GetStatsSnapshot()
+for name, info in pairs(stats) do
+    print(name, info.Runs, info.Avg, info.Max)
 end
 ```
 
----
+Use it to find:
 
-## 🚀 Examples
+- tasks with high `Avg`
+- tasks with spiky `Max`
+- tasks running far more often than expected
 
-### Example 1: Tuning a 200-NPC server
-
-```lua
--- All combat NPCs: High priority while in combat range, Medium otherwise.
--- Toggle priority at runtime by re-scheduling the FSM step task.
-
-local NpcFSM = BaseStateMachine.Extend({
-    className   = "NpcFSM",
-    validStates = { "Patrol", "Combat", "Idle" },
-    Priority    = BaseStateMachine.Priorities.Medium,  -- default: 12 updates/sec
-})
-
--- When an NPC enters combat, bump it to High priority
-function NpcFSM:OnCombatEnter()
-    self.Priority = BaseStateMachine.Priorities.High
-    self._offset  = math.random(0, self.Priority - 1)
-end
-
--- When NPC leaves combat, demote back to Medium
-function NpcFSM:OnCombatLeave()
-    self.Priority = BaseStateMachine.Priorities.Medium
-    self._offset  = math.random(0, self.Priority - 1)
-end
-
--- Profile after 5 minutes of play:
-task.delay(300, function()
-    local stats = Scheduler.PerformanceManager:GetStatsSnapshot()
-    for name, s in pairs(stats) do
-        if s.Avg * 1000 > 1 then  -- flag tasks averaging > 1ms
-            warn(string.format("Hot task: %s  avg=%.2fms", name, s.Avg * 1000))
-        end
-    end
-end)
-```
-
-### Example 2: Reducing replication frequency for projectiles
+### 7.2 Thread pool stats
 
 ```lua
--- Projectile that fires 10× per second but only needs to replicate position at 20 Hz
-local ProjectileEntity = {
-    Name = "ProjectileEntity",
-    Definition = {
-        Replication = {
-            Enabled   = true,
-            RateLimit = 0.05,  -- 20 updates/sec max
-        }
-    },
-    Schema = {
-        Position = { Type = "Vector3", Default = Vector3.zero, Replicate = true },
-        Active   = { Type = "boolean", Default = false,         Replicate = true },
-    },
-}
-
--- Even if ApplyChanges is called 60×/sec, clients receive at most 20 updates/sec.
--- Reduces per-projectile bandwidth by ~67%.
+local threads = Orchestrator.Scheduler:GetThreadPoolStats()
+print(threads.TotalThreads, threads.PeakThreads, threads.ActiveThreads)
 ```
 
-### Example 3: Demoting an FSM from Render to Medium
+Use this when scheduled work seems to create bursty async pressure.
 
-```lua
--- Before: all FSMs default to Render priority (every frame)
-local WeatherFSM = BaseStateMachine.Extend({
-    className   = "WeatherFSM",
-    validStates = { "Clear", "Cloudy", "Rain", "Storm" },
-    -- Priority defaults to Render (1) — unnecessary for weather
-})
+### 7.3 ServiceManager `TASKS`
 
--- After: weather state changes at ~12 Hz, freeing ~80% of per-frame budget
-local WeatherFSM = BaseStateMachine.Extend({
-    className   = "WeatherFSM",
-    validStates = { "Clear", "Cloudy", "Rain", "Storm" },
-    Priority    = BaseStateMachine.Priorities.Medium,  -- runs every 5 frames
-})
-```
+Best for verifying:
 
-At 60 fps and 50 weather-related FSMs, this change reduces their combined CPU impact by a factor of 5 with no functional difference — weather transitions don't need per-frame precision.
+- `GlobalStateMachineHeartbeat` exists
+- per-task counts and timing
+- whether a recurring task is unexpectedly hot
 
----
+### 7.4 ServiceManager `PROFILER`
 
-## ✅ Best Practices
+Best for:
 
-- **Measure before tuning.** Run `GetStatsSnapshot()` in Studio with a representative load before changing any settings. Optimizing an already-fast path wastes time.
-- **Match priority to visual granularity.** If the player can't perceive a difference at 12 Hz vs 60 Hz for a given FSM, use `Medium`. Reserve `Render` for camera, player input, and VFX machines.
-- **Lower FrameBudget on heavily loaded servers.** A dedicated simulator server running 500+ AI agents should use 8–10 ms to leave headroom for physics and engine overhead.
-- **Use pool warmup for predictable bursts.** Round-start entity creation spikes are a common cause of lag. Warm the pools during the loading screen.
-- **Reset per-task stats periodically.** Call `Scheduler:ResetTask(name)` after a significant workload change (e.g., mid-round phase switch) so averages reflect current behavior, not a stale warmup period.
+- overall budget visibility
+- top hot tasks
+- top hot FSMs
+- memory/FPS trend checks
+
+### 7.5 ServiceManager `INSIGHTS`
+
+Best for anomaly hints, such as:
+
+- too many render-priority FSMs
+- stalled state machines
+- FPS degradation
+- memory pressure
 
 ---
 
-## ❌ Anti-Patterns
+## 8. Tuning patterns by scenario
 
-- **Scheduling every-frame recurring tasks that do non-trivial work.** A recurring task with `IsRecurringTask = true` and no delay runs every `Heartbeat`. If its `Action` takes 2 ms, it consumes 2 ms of budget every frame regardless of other tasks. Use FSM `OnHeartbeat` (which is priority-gated) instead.
-- **Giving all FSMs `Render` priority.** At 200 FSMs, `Render` priority means 200 `_Update` calls per frame. Even at 50 µs each, that's 10 ms — two-thirds of a 15 ms budget. Use `Medium` or `Low` for any FSM that is not player-facing.
-- **Ignoring `Max` in profiling output.** An FSM that averages 0.1 ms but spikes to 8 ms once per second will cause periodic hitches that `Avg` hides. Always inspect `Max` for spiky tasks.
-- **Setting `FrameBudget` above 20 ms.** Values above 20 ms risk frame drops on servers with other workloads (pathfinding, physics, DataStore callbacks). If you need more throughput, lower task priority or increase task pool size instead.
-- **Changing `Priority` on a running FSM without resetting `_offset`.** `_offset` is computed once in `new()`. Changing `Priority` at runtime without updating `_offset` can accidentally synchronize many FSMs to the same frame, causing a burst rather than spreading load evenly.
+### Scenario A: many NPCs, low urgency
+
+- move patrol/ambient AI to `Medium` or `Low`
+- keep combat escalation machines separate and higher priority
+- replicate only visible/player-relevant state
+
+### Scenario B: high-frequency cosmetic updates
+
+- rate-limit replication
+- move purely visual interpolation to the client
+- send target state, not every intermediate step
+
+### Scenario C: spikes during match start
+
+- pre-create or pool bursty entities
+- split heavy initialization into staged jobs
+- avoid creating many `Render` FSMs simultaneously if `Medium` would do
+
+### Scenario D: dashboard shows frozen FSMs under load
+
+- check whether budget starvation is delaying the global heartbeat task
+- lower work per tick before raising the frame budget
+- inspect `Max` timings for burst tasks
 
 ---
 
-## 🚨 Common Mistakes
+## 9. Common performance mistakes
 
-1. **Treating `FrameBudget` as a hard cap on all Luau time** — It only caps the Scheduler's own `Step` loop. Work done outside the Scheduler (DataStore callbacks, network events, `task.spawn`) is not counted. You can still exceed total frame time if those other systems are heavy.
+### Mistake: using `Render` as the default priority
 
-2. **Using `Background` priority for player-critical FSMs** — A `Background` FSM updates every ~0.5 s. If you put a player's interaction state machine at `Background` priority, input lag will be noticeable. Match priority to the responsiveness requirement.
+This usually hides design indecision and creates avoidable scheduler pressure.
 
-3. **Calling `PerformanceManager:GetStatsSnapshot()` every frame** — `GetStatsSnapshot` iterates all active tasks and builds a new table each call. Call it at debug time or on a timer (e.g., every 5 s), not in a hot loop.
+### Mistake: replicating rapidly changing values every frame
+
+Use client interpolation or coarse-grained replicated targets instead.
+
+### Mistake: doing setup work in every heartbeat
+
+Cache and precompute in `GetContext()` or `OnEnter`.
+
+### Mistake: tuning budget before measuring real hot spots
+
+`FrameBudget` should be the last lever, not the first.
+
+### Mistake: ignoring the dashboard because Studio “feels fine”
+
+Hot paths frequently show up only when many machines coexist.
 
 ---
 
-## 🔗 See Also
+## 10. Practical checklist
 
-- [Pooling Strategy](Pooling-Strategy)
-- [API: Scheduler](API-Scheduler)
+- [ ] priorities chosen intentionally
+- [ ] replicated fields minimized
+- [ ] rate limits applied where high-frequency updates occur
+- [ ] expensive setup moved out of `OnHeartbeat`
+- [ ] pooled classes identified for burst workloads
+- [ ] `TASKS`, `PROFILER`, or `GetStatsSnapshot()` inspected before tuning
+- [ ] frame budget changed only with evidence
+
+---
+
+## Related guides
+
 - [Architecture](Architecture)
 - [Best Practices](Best-Practices)
-- [API: Settings](API-Settings)
-- [Glossary](Glossary)
+- [Debugging](Debugging)
+- [Production Readiness](Production-Readiness)

@@ -1,418 +1,462 @@
 # API: DataStoreHandler
 
-A safe `DataStoreService` wrapper that adds a 7-second write throttle, optional exponential-backoff retry, and a read-side TTL cache.
+Low-level persistence surface for RBXStateMachine.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: This page reflects `Types.luau` (`DataStore` and `DataStoreHandler` types) and `Settings.luau` (DataStore section). The concrete implementation lives in the `DataStoreSystem` entity, which exposes these types as its public surface. Retry behavior is opt-in; nothing retries unless you call `EnableRetry(true)`.
+> **Audit scope (2026-05):** This page was verified against:
+> - `FSM/Orchestrator/Core/DataStore/Entity/DataStoreEntity.luau`
+> - `FSM/Orchestrator/Core/DataStore/FSM/RequestFSM.luau`
+> - `FSM/Orchestrator/Core/DataStore/RetryBehavior.luau`
+> - `FSM/Orchestrator/Core/Types.luau`
+> - `FSM/Orchestrator/Core/Settings.luau`
+>
+> The audited source contains a **concrete runtime implementation** named `DataStoreEntity` plus retry orchestration (`RequestFSM` + `RetryBehavior`). `Types.luau` also declares a richer `DataStoreHandler` / `DataStore` API (`get`, caching, ordered stores, `IncrementAsync`, etc.), but **no implementation for that wrapper exists under `Core/DataStore/` in the audited tree**. This page separates **implemented behavior** from **type-only contract surface**.
 
 ---
 
 ## 🎯 Overview
 
-`DataStoreHandler` is the low-level DataStore facade used throughout RBXStateMachine. You obtain a `DataStoreWrapper` (`DataStore` type) by calling `DataStoreHandler.get(name, scope?, ordered?)`. All reads and writes go through this wrapper, which enforces two key protections:
+At runtime, persistence requests flow through a **server-side system entity** created by `Orchestrator`:
 
-**7-second write throttle**: `SetAsync`, `UpdateAsync`, `IncrementAsync`, and `RemoveAsync` on the same key within 7 seconds of the last write return `(false, nil, "Throttled")` immediately, without making a DataStore call. This keeps the game within Roblox's per-key rate limits without your code needing to track timing.
+```lua
+Orchestrator.CreateEntity({
+    EntityClass = "DataStoreEntity",
+    EntityId = "DataStoreSystem",
+    Context = { Orchestrator = Orchestrator },
+})
+```
 
-**Optional retry / exponential backoff**: Disabled by default. When enabled via `EnableRetry(true)` and configured via `SetRetryConfig(...)`, transient DataStore errors are retried automatically with jitter. Useful for high-traffic keys or keys expected to hit the global request budget occasionally.
+`EntityPersistence` and any custom server code talk to that entity. Each request is wrapped in a short-lived `RequestFSM`, which:
 
-`DataStoreHandler` sits below [EntityPersistence](API-EntityPersistence): `EntityPersistence` serialises entity state and calls the wrapper; `DataStoreHandler` handles the raw DataStore mechanics. You should use `EntityPersistence` for entity save/load workflows. Reach for `DataStoreHandler` directly only for custom DataStore access outside the entity system — for example, a leaderboard, a global config store, or a migration script.
+1. attempts the DataStore call,
+2. retries with exponential backoff on failure,
+3. resolves via callbacks,
+4. rethrows the final error to the caller if all retries fail.
+
+There is **no read cache**, **no 7-second write throttle**, **no ordered-store wrapper**, and **no `DataStoreHandler.get(...)` implementation** in the audited runtime source.
+
+---
+
+## 🗺️ Source Map
+
+| Concern | Source | What it owns |
+| :--- | :--- | :--- |
+| Runtime facade | `Core/DataStore/Entity/DataStoreEntity.luau` | Actual `GetAsync` / `SetAsync` / `UpdateAsync` / `RemoveAsync` calls |
+| Retry FSM | `Core/DataStore/FSM/RequestFSM.luau` | Request lifecycle states (`Queued`, `Processing`, `Retrying`, `Success`, `Failed`) |
+| Retry policy | `Core/DataStore/RetryBehavior.luau` | `pcall`, retry budget, jittered exponential backoff |
+| Public type contract | `Core/Types.luau` | Declared `DataStore` / `DataStoreHandler` types |
+| Settings | `Core/Settings.luau` | `DataStoreName`, `KeyPrefix`, `PersistenceEnabled`, `ResetAccessCountIntervalInSeconds` |
+
+---
+
+## 🔄 Runtime Request Flow
+
+```mermaid
+flowchart LR
+    A[Server code / EntityPersistence] --> B[DataStoreSystem : DataStoreEntity]
+    B --> C[_ExecuteRequest(requestFn, maxRetries)]
+    C --> D[CreateStateMachine RequestFSM]
+    D --> E[RetryBehavior]
+    E -->|pcall success| F[Success state]
+    E -->|pcall failure + retries left| G[Retrying state]
+    G --> E
+    E -->|pcall failure + exhausted| H[Failed state]
+    F --> I[OnSuccess callback]
+    H --> J[OnFailure callback]
+    I --> K[Return result to caller]
+    J --> L[Raise final error to caller]
+```
+
+---
+
+## ✅ Implemented Runtime API
+
+### `DataStoreEntity:GetContext(params: any) -> { Orchestrator: any? }`
+
+Returns a tiny context table used when the `DataStoreSystem` entity is created.
+
+- **Reads**: `params.Context.Orchestrator`
+- **Returns**:
+  - `Orchestrator` (`any?`)
+
+```lua
+local context = DataStoreEntity:GetContext({
+    Context = { Orchestrator = Orchestrator },
+})
+-- { Orchestrator = Orchestrator }
+```
+
+---
+
+### `DataStoreEntity:ApplyChanges(changes: { [string]: any }) -> ()`
+
+No-op hook. `DataStoreEntity` is a service facade, not a visual entity.
+
+- **Behavior**: does nothing.
+- **Edge case**: mutating `ActiveRequests` / `RateLimitBudget` does not trigger any extra side effects here.
+
+---
+
+### `DataStoreEntity:Initialize() -> ()`
+
+Seeds diagnostic counters.
+
+- **Writes**:
+  - `self.ActiveRequests = 0`
+  - `self.RateLimitBudget = 60`
 
 > [!NOTE]
-> All wrapper data methods return a three-value tuple: `(ok: boolean, value: any, err: string?)`. Always check `ok` before using `value`.
+> `RateLimitBudget` is only initialized to `60` as a placeholder/visual field. The audited runtime does **not** implement an actual token bucket or access-counter reset loop in `Core/DataStore/`.
 
 ---
 
-## 🔧 API Reference
+### `DataStoreEntity:GetAsync(datastoreName: string, key: string, maxRetries: number?) -> any`
 
-### `DataStoreHandler.get(databaseName, scope?, ordered?)`
+Performs `DataStoreService:GetDataStore(datastoreName):GetAsync(key)` through `_ExecuteRequest(...)`.
 
-- **Summary**: Returns (or creates) a `DataStoreWrapper` for the named store.
-- **Layer**: Server only. `DataStoreService` is not accessible on the client.
 - **Parameters**:
-  - `databaseName` (`string`): The DataStore name as it appears in Roblox Studio.
-  - `scope` (`string?`): Optional DataStore scope. Defaults to global scope when `nil`.
-  - `ordered` (`boolean?`): When `true`, returns an `OrderedDataStore` wrapper that additionally exposes `GetSortedAsync`. Defaults to `false`.
-- **Returns**: `DataStore` wrapper instance.
-- **Behavior / Edge Cases**:
-  - Calling `get` with the same `databaseName` + `scope` + `ordered` combination repeatedly returns a cached wrapper (the same instance).
-  - The wrapper's `CachingTime` and `RetryConfig` properties are per-instance. Two calls to `get("MyStore")` return the same instance, so `SetCachingTime` on one affects the other.
+  - `datastoreName` (`string`): Roblox DataStore name.
+  - `key` (`string`): concrete DataStore key.
+  - `maxRetries` (`number?`): retry budget override. `nil` falls back to `3` inside `_ExecuteRequest`.
+- **Returns**: the raw value from Roblox DataStore (`any`), or throws on unrecoverable failure.
+- **Failure mode**: errors are retried by `RequestFSM`, then rethrown.
 
 ```lua
-local db = DataStoreHandler.get("PlayerData")
-local orderedDb = DataStoreHandler.get("Leaderboard", nil, true)
-```
+local dataStoreSystem = Orchestrator.GetEntity("DataStoreSystem")
 
----
+local ok, result = pcall(function()
+    return dataStoreSystem:GetAsync("EntityPersistence", "Entity:Player_123", 5)
+end)
 
-### `DataStoreHandler.ResetAccessCount()`
-
-- **Summary**: Resets the internal write-access counter used for rate-limit telemetry.
-- **Layer**: Server only.
-- **Returns**: `()`.
-- **Behavior / Edge Cases**:
-  - Called automatically on a `ResetDataStoreAccessCountIntervalInSeconds`-second interval (default: 60 seconds, from `Settings.DataStore.ResetAccessCountIntervalInSeconds`).
-  - You generally do not need to call this manually.
-
----
-
-### `DataStore:GetAsync(key)`
-
-- **Summary**: Reads a value from the DataStore. Returns the cached value if within the TTL.
-- **Parameters**:
-  - `key` (`string`): DataStore key to read.
-- **Returns**: `(ok: boolean, value: any, err: string?)`.
-- **Behavior / Edge Cases**:
-  - When `CachingTime > 0` and the key was read within the last `CachingTime` seconds, returns the cached value without a DataStore call.
-  - Returns `(true, nil, nil)` when the key does not exist.
-  - Returns `(false, nil, errMessage)` on DataStore failure.
-- **Errors / Failure Modes**:
-  - With retry enabled and all retries exhausted, returns `(false, nil, lastErrorMessage)`.
-
-```lua
-local ok, value, err = db:GetAsync("Player_123")
-if not ok then
-    warn("Read failed:", err)
+if ok then
+    print("Loaded raw payload:", result)
+else
+    warn("GetAsync failed:", result)
 end
 ```
 
 ---
 
-### `DataStore:SetAsync(key, value)`
+### `DataStoreEntity:SetAsync(datastoreName: string, key: string, value: any, maxRetries: number?) -> any`
 
-- **Summary**: Writes a value. Enforces the 7-second same-key throttle.
+Performs `DataStore:SetAsync(key, value)` through `_ExecuteRequest(...)`.
+
 - **Parameters**:
-  - `key` (`string`): DataStore key to write.
-  - `value` (`any`): Value to store. Must be JSON-serialisable.
-- **Returns**: `(ok: boolean, nil, err: string?)`.
-- **Behavior / Edge Cases**:
-  - If a write to `key` occurred within the last 7 seconds, returns `(false, nil, "Throttled")` immediately.
-  - On success, resets the throttle timer for `key`.
-  - Does **not** update the read cache; a subsequent `GetAsync` will fetch from DataStore (or return stale cache if still within TTL).
-- **Errors / Failure Modes**:
-  - `(false, nil, "Throttled")` — too soon after last write.
-  - `(false, nil, errMessage)` — DataStore call failed.
+  - `datastoreName` (`string`)
+  - `key` (`string`)
+  - `value` (`any`): already-serialized payload in most framework usage.
+  - `maxRetries` (`number?`)
+- **Returns**: Roblox native `SetAsync` result, or throws.
+- **Behavior**:
+  - No throttle layer is added.
+  - No cache invalidation layer exists because no cache exists.
 
 ```lua
-local ok, _, err = db:SetAsync("Player_123", { coins = 500 })
+local dataStoreSystem = Orchestrator.GetEntity("DataStoreSystem")
+
+local ok, err = pcall(function()
+    dataStoreSystem:SetAsync(
+        "EntityPersistence",
+        "Entity:Player_123",
+        '{"version":1,"updatedAt":1700000000,"data":{"Coins":10},"meta":{}}',
+        3
+    )
+end)
+
 if not ok then
-    if err == "Throttled" then
-        -- Back off and retry later; do not call SetAsync again immediately
-    else
-        warn("Write failed:", err)
-    end
+    warn("SetAsync failed:", err)
 end
 ```
 
 ---
 
-### `DataStore:UpdateAsync(key, transformFunction)`
+### `DataStoreEntity:UpdateAsync(datastoreName: string, key: string, transform: (any) -> any, maxRetries: number?) -> any`
 
-- **Summary**: Transactional read-modify-write. Enforces the 7-second throttle.
+Performs Roblox `UpdateAsync` through `_ExecuteRequest(...)`.
+
 - **Parameters**:
-  - `key` (`string`): DataStore key.
-  - `transformFunction` (`(any) -> any`): Receives current value (or `nil` if key absent); must return the new value to write. Return `nil` to abort the update.
-- **Returns**: `(ok: boolean, value: any, err: string?)` — `value` is the result returned by `transformFunction` after commit.
-- **Behavior / Edge Cases**:
-  - Roblox may invoke `transformFunction` multiple times on contention; keep it pure (no side effects).
-  - Subject to the same 7-second throttle as `SetAsync`. Returns `(false, nil, "Throttled")` if the key was recently written.
-  - Return `nil` from `transformFunction` to leave the DataStore unchanged (Roblox native behaviour).
+  - `datastoreName` (`string`)
+  - `key` (`string`)
+  - `transform` (`(any) -> any`): called by Roblox with the current stored value.
+  - `maxRetries` (`number?`)
+- **Returns**: Roblox native `UpdateAsync` result, or throws.
+- **Important**:
+  - `transform` may run multiple times under contention.
+  - Keep `transform` pure and deterministic.
 
 ```lua
-local ok, newValue, err = db:UpdateAsync("Player_123", function(old)
-    old = old or { coins = 0 }
-    old.coins += 100
-    return old
+local HttpService = game:GetService("HttpService")
+local dataStoreSystem = Orchestrator.GetEntity("DataStoreSystem")
+
+local ok, result = pcall(function()
+    return dataStoreSystem:UpdateAsync("EntityPersistence", "Entity:Player_123", function(oldRaw)
+        local payload
+        if type(oldRaw) == "string" then
+            payload = HttpService:JSONDecode(oldRaw)
+        else
+            payload = oldRaw or { data = {}, meta = {} }
+        end
+
+        payload.data = payload.data or {}
+        payload.data.Coins = (payload.data.Coins or 0) + 25
+        payload.updatedAt = os.time()
+        payload.version = 1
+
+        return HttpService:JSONEncode(payload)
+    end, 5)
 end)
 ```
 
 ---
 
-### `DataStore:IncrementAsync(key, delta)`
+### `DataStoreEntity:RemoveAsync(datastoreName: string, key: string, maxRetries: number?) -> any`
 
-- **Summary**: Atomically increments a numeric value. Enforces the 7-second throttle.
+Performs `DataStore:RemoveAsync(key)` through `_ExecuteRequest(...)`.
+
 - **Parameters**:
-  - `key` (`string`): DataStore key.
-  - `delta` (`number`): Amount to add (may be negative).
-- **Returns**: `(ok: boolean, number?, err: string?)` — new value after increment.
-- **Behavior / Edge Cases**:
-  - Subject to the 7-second throttle. Returns `(false, nil, "Throttled")` if key was recently written.
-  - Only valid on regular (non-Ordered) DataStores.
+  - `datastoreName` (`string`)
+  - `key` (`string`)
+  - `maxRetries` (`number?`)
+- **Returns**: Roblox native removed value, or throws.
 
 ```lua
-local ok, newCount, err = db:IncrementAsync("TotalLogins", 1)
+local dataStoreSystem = Orchestrator.GetEntity("DataStoreSystem")
+
+local ok, removedOrErr = pcall(function()
+    return dataStoreSystem:RemoveAsync("EntityPersistence", "Entity:Player_123", 3)
+end)
 ```
 
 ---
 
-### `DataStore:RemoveAsync(key)`
+### `DataStoreEntity:_ExecuteRequest(requestFn: () -> any, maxRetries: number?) -> any`
 
-- **Summary**: Deletes a key. Enforces the 7-second throttle.
+Internal helper used by all four public request methods.
+
 - **Parameters**:
-  - `key` (`string`): DataStore key to delete.
-- **Returns**: `(ok: boolean, value: any, err: string?)` — `value` is the value that was removed (Roblox native behaviour).
-- **Behavior / Edge Cases**:
-  - Subject to the 7-second throttle.
+  - `requestFn` (`() -> any`): closure that performs the raw DataStore call.
+  - `maxRetries` (`number?`): retry cap; defaults to `3`.
+- **Behavior**:
+  1. asserts `self.Orchestrator` exists,
+  2. increments `ActiveRequests`,
+  3. creates a `BindableEvent`,
+  4. spawns `RequestFSM`,
+  5. waits until `OnSuccess` or `OnFailure` fires,
+  6. decrements `ActiveRequests`,
+  7. returns the result or throws the final error.
+- **Failure modes**:
+  - missing `Orchestrator` context → immediate error,
+  - failed `RequestFSM` creation → immediate error,
+  - exhausted retries → rethrows `LastError`.
+
+---
+
+## 🤖 Retry Orchestration
+
+### `RetryBehavior.Create(Orchestrator: any) -> (context: any) -> string`
+
+Builds the behavior tree used by `RequestFSM`.
+
+#### Retry context fields used by the tree
+
+| Field | Type | Meaning |
+| :--- | :--- | :--- |
+| `RequestFunction` | `() -> any` | Raw DataStore call wrapped in `pcall` |
+| `MaxRetries` | `number?` | Retry cap; defaults to `3` |
+| `RetryCount` | `number?` | Current retry attempt count |
+| `FSM` | `any` | Owning `RequestFSM` instance |
+| `Result` | `any` | Stored successful value |
+| `LastError` | `any` | Stored last failure |
+| `OnSuccess` | `(any) -> ()` | Completion callback |
+| `OnFailure` | `(any) -> ()` | Failure callback |
+
+#### Backoff formula
 
 ```lua
-local ok, removed, err = db:RemoveAsync("Player_123")
+local jitter = math.random() * 0.5 + 0.75 -- 0.75x .. 1.25x
+local delay = math.min(math.pow(2, RetryCount) * jitter, 30)
+```
+
+- First retry waits roughly `1.5s` to `2.5s`.
+- Delay is capped at `30s`.
+- `RetryCount` increments **before** the delay is computed.
+
+### `RequestFSM` states
+
+| State | Purpose | Transition |
+| :--- | :--- | :--- |
+| `Queued` | Initial state | immediately enters `Processing` |
+| `Processing` | Runs `RetryBehavior` | goes to `Success`, `Retrying`, or `Failed` |
+| `Retrying` | Wait span already elapsed | immediately re-enters `Processing` |
+| `Success` | Resolves `OnSuccess(Result)` | terminal |
+| `Failed` | Resolves `OnFailure(LastError)` | terminal |
+
+```mermaid
+stateDiagram-v2
+    [*] --> Queued
+    Queued --> Processing
+    Processing --> Success: RequestFunction succeeded
+    Processing --> Retrying: RequestFunction failed and RetryCount < MaxRetries
+    Processing --> Failed: RequestFunction failed and retries exhausted
+    Retrying --> Processing
 ```
 
 ---
 
-### `DataStore:GetSortedAsync(ascending, pagesize, minValue?, maxValue?)`
+## 📘 Type-Only Contract Declared in `Types.luau`
 
-- **Summary**: Reads a sorted page from an `OrderedDataStore`. Only available when `ordered = true` was passed to `get(...)`.
-- **Parameters**:
-  - `ascending` (`boolean`): `true` = lowest-first; `false` = highest-first.
-  - `pagesize` (`number`): Entries per page.
-  - `minValue` (`number?`): Inclusive lower bound filter.
-  - `maxValue` (`number?`): Inclusive upper bound filter.
-- **Returns**: `(ok: boolean, DataStorePages?, err: string?)`.
-- **Behavior / Edge Cases**:
-  - Returns `nil` (and a runtime error at call time) if called on a non-ordered wrapper.
-  - Use `DataStorePages:GetCurrentPage()` to iterate returned entries.
+The following signatures are declared, but no matching implementation was found in `Core/DataStore/` during this audit.
 
-```lua
-local lb = DataStoreHandler.get("Leaderboard", nil, true)
-local ok, pages, err = lb:GetSortedAsync(false, 10) -- top-10
-if ok then
-    for _, entry in ipairs(pages:GetCurrentPage()) do
-        print(entry.key, entry.value)
-    end
-end
+### Declared `DataStoreHandler`
+
+```luau
+export type DataStoreHandler = {
+    ResetAccessCount: () -> (),
+    get: (databaseName: string, scope: string?, orderedBool: boolean?) -> DataStore,
+}
 ```
 
----
+### Declared `DataStore`
 
-### `DataStore:SetRetryConfig(config)`
+```luau
+export type RetryConfig = {
+    enabled: boolean?,
+    retries: number?,
+    baseDelay: number?,
+    jitter: number?,
+}
 
-- **Summary**: Configures the retry behaviour for this wrapper instance.
-- **Parameters**:
-  - `config` (`RetryConfig?`): `{ enabled: boolean?, retries: number?, baseDelay: number?, jitter: number? }`.
-    - `enabled`: Whether to retry on transient failures.
-    - `retries`: Number of additional attempts (e.g. `3` means 1 initial + 3 retries).
-    - `baseDelay`: Base wait time in seconds between retries.
-    - `jitter`: Random variance added to `baseDelay` to prevent thundering-herd.
-- **Returns**: `()`.
-
-```lua
-db:SetRetryConfig({ enabled = true, retries = 3, baseDelay = 0.5, jitter = 0.25 })
+export type DataStore = {
+    CachingTime: number,
+    RetryConfig: RetryConfig,
+    SetRetryConfig: (self: DataStore, config: RetryConfig?) -> (),
+    EnableRetry: (self: DataStore, enabled: boolean) -> (),
+    SetCachingTime: (self: DataStore, TimeInSeconds: number) -> (),
+    GetDBName: (self: DataStore) -> string,
+    GetAsync: (self: DataStore, Key: string) -> (boolean, any, string?),
+    SetAsync: (self: DataStore, Key: string, value: any) -> (boolean, nil, string?),
+    UpdateAsync: (self: DataStore, Key: string, transformFunction: (any) -> any) -> (boolean, any, string?),
+    IncrementAsync: (self: DataStore, Key: string, delta: number) -> (boolean, number?, string?),
+    RemoveAsync: (self: DataStore, Key: string) -> (boolean, any, string?),
+    GetSortedAsync: ((self: DataStore, ascending: boolean, pagesize: number, minValue: number?, maxValue: number?) -> (boolean, any, string?))?,
+    OnUpdate: any,
+}
 ```
 
+### What this means in practice
+
+| Feature | Declared in types | Backed by audited runtime source? |
+| :--- | :---: | :---: |
+| `DataStoreHandler.get(...)` | ✅ | ❌ |
+| `ResetAccessCount()` | ✅ | ❌ |
+| `CachingTime` / `SetCachingTime()` | ✅ | ❌ |
+| `EnableRetry()` / `SetRetryConfig()` | ✅ | ❌ |
+| `IncrementAsync()` | ✅ | ❌ |
+| `GetSortedAsync()` | ✅ | ❌ |
+| `GetAsync()` / `SetAsync()` / `UpdateAsync()` / `RemoveAsync()` | ✅ | ✅ (`DataStoreEntity`, but with different runtime signature) |
+
+> [!CAUTION]
+> `EntityPersistence` does **not** call the type-only `DataStore:GetAsync(key)` form. It calls the runtime facade form: `DataStoreReference:GetAsync(datastoreName, key)`.
+
 ---
 
-### `DataStore:EnableRetry(enabled)`
+## ⚠️ Failure Modes
 
-- **Summary**: Toggle-style shorthand to enable or disable retry without a full config object.
-- **Parameters**:
-  - `enabled` (`boolean`): `true` to enable retry; `false` to disable.
-- **Returns**: `()`.
+| Surface | Failure | What happens |
+| :--- | :--- | :--- |
+| `DataStoreEntity:_ExecuteRequest` | `self.Orchestrator` missing | throws `"DataStoreEntity missing Orchestrator context"` |
+| `CreateStateMachine` inside `_ExecuteRequest` | returns `nil` / errors | decrements `ActiveRequests`, destroys bindable, rethrows |
+| Raw DataStore call | transient error | retried by `RetryBehavior` |
+| Raw DataStore call | still failing after retries | `Failed` state fires `OnFailure`; `_ExecuteRequest` throws final error |
+| Calling from client code | `DataStoreService` inaccessible | request function errors; retry loop eventually fails |
+| Missing method on `DataStoreReference` | e.g. no `RemoveAsync` | caller errors immediately |
+
+---
+
+## 🧩 Edge Cases
+
+1. **No cache layer exists.** Every successful `GetAsync` goes straight to Roblox DataStore.
+2. **No write throttle exists.** If you need per-key throttling, implement it above `DataStoreEntity`.
+3. **`ActiveRequests` is live, not cumulative.** It increments before the FSM starts and decrements only when success/failure callbacks run.
+4. **`UpdateAsync` transform works on the raw stored value.** In framework persistence that raw value is usually a JSON string, not a decoded table.
+5. **`ResetAccessCountIntervalInSeconds` exists in settings but is not consumed here.** The setting is currently documentation/config debt unless another subsystem uses it externally.
+6. **Retry is always available at the request-FSM layer.** There is no extra toggle in `Core/DataStore/`; the caller chooses the retry count via `maxRetries`.
+
+---
+
+## 🚀 Real Code Examples
+
+### Example 1: Read the raw persistence envelope
 
 ```lua
-db:EnableRetry(true)
-```
-
----
-
-### `DataStore:SetCachingTime(seconds)`
-
-- **Summary**: Sets the TTL (in seconds) for the read-side cache on this wrapper.
-- **Parameters**:
-  - `seconds` (`number`): `0` disables caching; any positive value caches `GetAsync` results for that duration.
-- **Returns**: `()`.
-- **Behavior / Edge Cases**:
-  - Cache is per-wrapper-instance and per-key.
-  - Stale cache will be served until the TTL expires, even if another server wrote a newer value.
-
-```lua
-db:SetCachingTime(30) -- cache reads for 30 seconds
-```
-
----
-
-### `DataStore:GetDBName()`
-
-- **Summary**: Returns the `databaseName` string this wrapper was created with.
-- **Returns**: `string`.
-
-```lua
-print(db:GetDBName()) -- "PlayerData"
-```
-
----
-
-## 📋 Method Inventory
-
-| Method | Signature | Returns | Notes |
-| :--- | :--- | :--- | :--- |
-| `get` | `(name: string, scope?: string, ordered?: boolean) -> DataStore` | `DataStore` | Cached per name+scope+ordered combo |
-| `ResetAccessCount` | `() -> ()` | `()` | Called automatically; rarely needed manually |
-| `GetAsync` | `(key: string) -> (boolean, any, string?)` | Tuple | Reads cache first if TTL set |
-| `SetAsync` | `(key: string, value: any) -> (boolean, nil, string?)` | Tuple | 7-second throttle per key |
-| `UpdateAsync` | `(key: string, fn: (any)->any) -> (boolean, any, string?)` | Tuple | 7-second throttle; fn may run multiple times |
-| `IncrementAsync` | `(key: string, delta: number) -> (boolean, number?, string?)` | Tuple | 7-second throttle |
-| `RemoveAsync` | `(key: string) -> (boolean, any, string?)` | Tuple | 7-second throttle |
-| `GetSortedAsync` | `(asc: boolean, pagesize: number, min?: number, max?: number) -> (boolean, any, string?)` | Tuple | OrderedDataStore only |
-| `SetRetryConfig` | `(config: RetryConfig?) -> ()` | `()` | Per-instance config |
-| `EnableRetry` | `(enabled: boolean) -> ()` | `()` | Shorthand toggle |
-| `SetCachingTime` | `(seconds: number) -> ()` | `()` | Per-instance; `0` = disabled |
-| `GetDBName` | `() -> string` | `string` | Returns store name |
-
----
-
-## ⚙️ Settings Reference
-
-Settings live in `FSM/Orchestrator/Core/Settings.luau` under the `DataStore` key.
-
-| Setting | Type | Default | Effect |
-| :--- | :--- | :--- | :--- |
-| `DataStoreName` | `string` | `"EntityPersistence"` | Store name used by `EntityPersistence` |
-| `KeyPrefix` | `string` | `"Entity"` | Key prefix applied by `EntityPersistence` (e.g. `"Entity:Player_123"`) |
-| `PersistenceEnabled` | `boolean` | `true` | When `false`, `PersistenceManager` operations become no-ops |
-| `ResetAccessCountIntervalInSeconds` | `number` | `60` | How often the access counter resets |
-
----
-
-## 🚀 Examples
-
-### Example 1: Basic GetAsync / SetAsync with Error Handling
-
-```lua
-local db = DataStoreHandler.get("PlayerCoins")
-
--- Read
-local ok, value, err = db:GetAsync("Player_12345")
-if not ok then
-    warn("Failed to read coins:", err)
+local dataStoreSystem = Orchestrator.GetEntity("DataStoreSystem")
+if not dataStoreSystem then
+    warn("DataStoreSystem not registered")
     return
 end
-local coins = value or 0
 
--- Write
-local writeOk, _, writeErr = db:SetAsync("Player_12345", coins + 50)
-if not writeOk then
-    if writeErr == "Throttled" then
-        -- Too soon after last write; schedule a delayed retry
-        task.delay(7, function()
-            db:SetAsync("Player_12345", coins + 50)
-        end)
-    else
-        warn("Write error:", writeErr)
-    end
-end
-```
-
-### Example 2: UpdateAsync Transactional Pattern
-
-Use `UpdateAsync` when multiple servers might write the same key concurrently (e.g. a global event counter). The transform function is guaranteed atomic.
-
-```lua
-local db = DataStoreHandler.get("GlobalEvents")
-
-local ok, newData, err = db:UpdateAsync("EventSeason_3", function(old)
-    old = old or { participants = 0, started = false }
-
-    if not old.started then
-        old.started = true
-        old.startedAt = os.time()
-    end
-    old.participants += 1
-
-    return old -- return nil to abort without writing
+local ok, rawOrErr = pcall(function()
+    return dataStoreSystem:GetAsync("EntityPersistence", "Entity:Player_123", 5)
 end)
 
 if ok then
-    print("Season 3 now has", newData.participants, "participants")
+    print("Raw payload:", rawOrErr)
 else
-    warn("UpdateAsync failed:", err)
+    warn("Read failed:", rawOrErr)
 end
 ```
 
-### Example 3: Retry + Caching for High-Traffic Reads
-
-For a frequently-read, rarely-written configuration store (e.g. game balance values), enable caching to avoid hitting the DataStore on every request, and enable retry to handle transient failures.
+### Example 2: Atomic JSON patch with `UpdateAsync`
 
 ```lua
-local configDb = DataStoreHandler.get("GameConfig")
-configDb:SetCachingTime(120)         -- cache reads for 2 minutes
-configDb:SetRetryConfig({
-    enabled   = true,
-    retries   = 3,
-    baseDelay = 0.5,
-    jitter    = 0.25,
-})
+local HttpService = game:GetService("HttpService")
+local dataStoreSystem = Orchestrator.GetEntity("DataStoreSystem")
 
-local function GetBalanceConfig()
-    local ok, config, err = configDb:GetAsync("BalanceV2")
-    if not ok then
-        warn("Could not load balance config:", err)
-        return DEFAULT_BALANCE_CONFIG
-    end
-    return config
+local ok, resultOrErr = pcall(function()
+    return dataStoreSystem:UpdateAsync("EntityPersistence", "Entity:Player_123", function(oldRaw)
+        local payload
+
+        if type(oldRaw) == "string" then
+            payload = HttpService:JSONDecode(oldRaw)
+        elseif type(oldRaw) == "table" then
+            payload = oldRaw
+        else
+            payload = { version = 1, updatedAt = os.time(), data = {}, meta = {} }
+        end
+
+        payload.data = payload.data or {}
+        payload.data.TotalSessions = (payload.data.TotalSessions or 0) + 1
+        payload.updatedAt = os.time()
+
+        return HttpService:JSONEncode(payload)
+    end, 5)
+end)
+
+if not ok then
+    warn("Update failed:", resultOrErr)
 end
 ```
 
-### Example 4: Ordered DataStore Leaderboard
+### Example 3: Delete a key with retries
 
 ```lua
-local lb = DataStoreHandler.get("WeeklyKills", nil, true)
+local dataStoreSystem = Orchestrator.GetEntity("DataStoreSystem")
+local ok, removedOrErr = pcall(function()
+    return dataStoreSystem:RemoveAsync("EntityPersistence", "Entity:ObsoleteDoor_44", 3)
+end)
 
--- Write a player score
-lb:SetAsync("Player_" .. player.UserId, score)
-
--- Read the top 10 (highest first)
-local ok, pages, err = lb:GetSortedAsync(false, 10)
-if ok and pages then
-    local top10 = pages:GetCurrentPage()
-    for rank, entry in ipairs(top10) do
-        print(rank, entry.key, entry.value)
-    end
+if ok then
+    print("Removed old payload:", removedOrErr)
 else
-    warn("Leaderboard read failed:", err)
+    warn("Delete failed:", removedOrErr)
 end
 ```
-
----
-
-## ✅ Best Use Cases
-
-- **Player data persistence** via `EntityPersistence` (which delegates here) — the throttle protects you automatically on leave-save patterns.
-- **Reference / config stores** — cache at a long TTL (`SetCachingTime(120)`) and read freely without hitting the budget.
-- **Atomic counters** — use `IncrementAsync` for global stats (total joins, event participation) where the delta is all you need.
-- **Transactional updates** — `UpdateAsync` for any key multiple servers might write concurrently.
-
-## 💡 Suggested Use Cases
-
-- **Leaderboards** — ordered stores with `GetSortedAsync` and a periodic refresh cycle.
-- **Soft bans / moderation flags** — set once, read frequently with a modest cache TTL.
-- **Cross-session configuration** — game settings that admins change in a separate tool and all servers read.
-
-## ❌ Poor Use Cases / Anti-Patterns
-
-- **Writing every property change**: Calling `SetAsync` after every `UpdateEntity` commit will immediately throttle because entity updates can happen faster than 7 seconds. Batch saves via [EntityPersistence](API-EntityPersistence) instead.
-- **Reading without caching in hot paths**: `GetAsync` on a key every time a player interacts with a system (e.g. shop opens) will quickly exhaust the DataStore read budget. Use `SetCachingTime` or cache values in a local table.
-- **Relying on throttle as a save strategy**: The throttle silently returns `(false, nil, "Throttled")`. If you don't check `ok` and retry, writes are silently lost. Always check the return tuple and handle `"Throttled"`.
-- **Cross-server real-time sync**: `GetAsync` with caching enabled will serve stale data when another server writes. Use Roblox `MessagingService` for cross-server events instead of polling DataStores.
-
----
-
-## ⚠️ Common Pitfalls
-
-1. **Not checking `ok`** — all wrapper methods return a tuple. Accessing `value` when `ok == false` gives `nil`, which silently corrupts player data if you treat it as valid. Always branch on `ok` first.
-
-2. **7-second throttle applies to all write methods** — `UpdateAsync`, `IncrementAsync`, and `RemoveAsync` are throttled the same way as `SetAsync`. If you call any of them on a key, the other three are blocked for 7 seconds on that same key.
-
-3. **`SetRetryConfig` without `EnableRetry`** — calling `SetRetryConfig({ enabled = true, ... })` does configure the retry params, but the `EnableRetry` field in the config is optional. Safer to explicitly call `EnableRetry(true)` afterward to ensure it's active.
-
-4. **`GetSortedAsync` on a regular store** — calling this method on a wrapper created with `ordered = false` (or omitted) will error at runtime. Always pass `true` as the third argument to `get(...)` for ordered stores.
-
-5. **Cache staleness on writes** — `SetAsync` does not invalidate the read cache. If you write a value and immediately read it back, you may get the old cached value until TTL expires. Set `CachingTime = 0` for keys you write and read in quick succession.
 
 ---
 
 ## 🔗 See Also
 
-- [API: EntityPersistence](API-EntityPersistence) — high-level entity save/load built on top of this wrapper
-- [Versioning](Versioning) — envelope schema (`version`, `updatedAt`, `data`, `meta`) and migration patterns
-- [API: Settings](API-Settings) — `DataStore.*` settings reference
-- [Glossary](Glossary) — definitions for `DataStoreWrapper`, `throttle`, `RetryConfig`
+- [API: EntityPersistence](API-EntityPersistence) — high-level controller that uses `DataStoreSystem`
+- [Versioning](Versioning) — entity versions, `_versionHistory`, and persistence envelope versioning
+- [Replication Pipeline](Replication-Pipeline) — how persistent entities later replicate runtime deltas
+- [API: Settings](API-Settings) — `DataStore.*` settings

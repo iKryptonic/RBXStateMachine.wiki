@@ -1,41 +1,89 @@
 # API: ActorPool
-Round-robin Actor worker pool for offloading CPU-bound, pure-compute jobs to parallel Lua threads.
+
+`ActorPool` is a round-robin worker pool for offloading pure compute jobs to Roblox `Actor` workers.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: This page reflects `FSM/Orchestrator/Core/ActorPool/init.luau` (111 lines) and `FSM/Orchestrator/Core/ActorPool/Actor/ActorWorker.server.luau`.
+> **Docs audit note (2026-05)**: This page was re-audited against `FSM/Orchestrator/Core/ActorPool/init.luau` and `FSM/Orchestrator/Core/ActorPool/Actor/ActorWorker.server.luau`.
 
 ---
 
 ## 🎯 Overview
 
-`ActorPool` distributes named jobs across a fixed set of Roblox `Actor` instances using round-robin scheduling. Each `Actor` runs its own Lua VM in a desynchronized (parallel) context, allowing true multi-threading for CPU-bound work.
+`ActorPool` keeps a worker array, picks the next worker in round-robin order, sends it a job message, then blocks the caller until a `JobResult` reply arrives or a 30-second timeout expires.
 
-`Submit` is a **blocking** call: the calling thread yields until the worker replies with a result or the 30-second timeout fires. This makes the API feel synchronous while the actual computation happens in parallel.
+Built-in worker jobs in the shipped worker script:
 
-`ActorPool` is appropriate for embarrassingly-parallel, stateless functions: sort, aggregate, AABB checks, pathfinding heuristics, large array transformations. It is the wrong tool for anything that reads or writes Roblox `Instance` properties, accesses DataStores, or depends on shared server state — those operations require synchronization and cannot safely run in a desynchronized context.
+- `SortByKey`
+- `AggregatePerf`
 
-The worker script (`ActorWorker.server.luau`) maintains a `Jobs` table of registered pure functions. Each job receives a single `input` table and returns a single value. Custom jobs can be added to the worker by extending the `Jobs` table in the worker script before deploying.
+This is for **pure data transforms**. Do not use it for live `Instance` access, DataStore I/O, or shared mutable state.
 
 ---
 
-## 🔧 API Reference
+## 📨 Worker protocol
 
-### `ActorPool.new(workers)`
+```mermaid
+sequenceDiagram
+    participant Caller
+    participant Pool as ActorPool
+    participant Actor as Worker Actor
+    participant Jobs as Jobs table
 
-- **Summary**: Creates a new pool from an array of pre-existing `Actor` instances.
-- **Layer**: Server / Client (wherever Actors are parented)
-- **Parameters**:
-  - `workers` (`{ Actor }`): Non-empty array of Roblox `Actor` instances. Each actor must have `ActorWorker.server.luau` running inside it.
-- **Returns**: `ActorPool` — the pool instance.
-- **Behavior / Edge Cases**:
-  - Asserts `#workers > 0`; errors immediately if the array is empty or nil.
-  - Binds a `"JobResult"` message handler on **every** worker at construction time. The handler resolves the corresponding pending promise by `jobId`.
-  - Round-robin counter `_rr` starts at 0 and wraps via `(rr % count) + 1` — the first call goes to worker 1.
-  - `_submitTimeout` defaults to 30 seconds; it is not currently configurable via `new()`.
-- **Errors / Failure Modes**:
-  - `"ActorPool requires at least one worker Actor"` — asserted if `workers` is nil or empty.
+    Caller->>Pool: Submit({ name, input })
+    Pool->>Actor: SendMessage("RunJob", jobId, name, input)
+    Actor->>Actor: task.desynchronize()
+    Actor->>Jobs: Jobs[name](input)
+    Actor->>Actor: task.synchronize()
+    Actor-->>Pool: SendMessage("JobResult", jobId, ok, payload)
+    Pool-->>Caller: { ok = true, output = payload } or { ok = false, error = ... }
+```
 
-```lua
+Worker implementation details:
+
+- `ActorWorker.server.luau` binds `RunJob`
+- the job executes inside `task.desynchronize()`
+- result messaging happens after `task.synchronize()`
+- unknown jobs error inside `pcall` and come back as `ok = false`
+
+---
+
+## 🔧 Public types
+
+```luau
+export type Job = {
+    name: string,
+    input: any,
+}
+
+export type Result = {
+    ok: boolean,
+    output: any?,
+    error: string?,
+}
+```
+
+---
+
+## 🔧 API reference
+
+### `ActorPool.new(workers: { Actor }) -> ActorPool`
+
+Creates a pool from pre-existing worker actors.
+
+**Internal state initialized**
+- `_workers = workers`
+- `_rr = 0`
+- `_nextId = 0`
+- `_pending = {}`
+
+**Side effects**
+- binds a `JobResult` message listener on every worker immediately
+
+**Important audit note**
+- the constructor does **not** assert that `workers` is non-empty
+- the empty-pool assertion happens later in `_pickWorker()` when `Submit()` runs: `assert(#self._workers > 0, "ActorPool has no workers")`
+
+```luau
 local pool = ActorPool.new({
     script.Parent.Worker1,
     script.Parent.Worker2,
@@ -45,186 +93,157 @@ local pool = ActorPool.new({
 
 ---
 
-### `ActorPool:Submit(job)`
+### `ActorPool:Submit(job: Job) -> Result`
 
-- **Summary**: Dispatches a named job to the next worker and blocks until a result is received.
-- **Layer**: Server / Client
-- **Parameters**:
-  - `job` (`Job`): A table `{ name: string, input: any }`.
-    - `name` — must match a key in the worker's `Jobs` table.
-    - `input` — any value serializable by Roblox's Actor message system (no `Instance` references, no functions).
-- **Returns**: `Result` — `{ ok: boolean, output: any?, error: string? }`.
-  - On success: `{ ok = true, output = <return value from Jobs[name](input)> }`.
-  - On worker error: `{ ok = false, error = "<error message from pcall>" }`.
-  - On timeout: `{ ok = false, error = "Job '<name>' timed out after 30s" }`.
-- **Behavior / Edge Cases**:
-  - Increments an internal `_nextId` counter (no overflow protection; wraps at ~2^53).
-  - Sends `"RunJob"` message to the selected worker: `(jobId, job.name, job.input)`.
-  - Yields with `task.wait()` in a loop until `done == true` or timeout expires.
-  - If the worker replies with an unknown `jobId`, the reply is silently ignored (no-op).
-  - Timeout cleans up `_pending[jobId]` to prevent memory leak.
-- **Errors / Failure Modes**:
-  - Returns `{ ok = false, error = "..." }` — never throws. Always check `result.ok` before using `result.output`.
+Dispatches one job to the next worker and blocks until completion or timeout.
 
-```lua
-local result = pool:Submit({ name = "SortByKey", input = { list = myList, key = "score", descending = true } })
-if result.ok then
-    print(result.output)  -- sorted list
-else
-    warn("Job failed:", result.error)
-end
-```
+**Exact flow**
+- increments `_nextId`
+- calls `_pickWorker()`
+- stores a resolver in `_pending[jobId]`
+- `worker:SendMessage("RunJob", jobId, job.name, job.input)`
+- loops with `task.wait()` until `done == true`
+- times out after **30 seconds**
 
----
+**Returns**
+- success: `{ ok = true, output = payload }`
+- worker error: `{ ok = false, error = tostring(payload) }`
+- timeout: `{ ok = false, error = "Job timed out after 30s" }`
 
-## 📋 Method Inventory
+**Edge cases**
+- unknown `jobId` replies are ignored
+- timeout removes `_pending[jobId]` to avoid leaking pending resolvers
+- no throw-on-error pattern: failures are always returned in the result object
 
-| Method | Signature | Returns | Layer |
-| :--- | :--- | :--- | :--- |
-| `new` | `(workers: { Actor }) -> ActorPool` | `ActorPool` | Server / Client |
-| `Submit` | `(job: Job) -> Result` | `{ ok, output?, error? }` | Server / Client |
-
-**Export types:**
-
-| Type | Shape |
-| :--- | :--- |
-| `Job` | `{ name: string, input: any }` |
-| `Result` | `{ ok: boolean, output: any?, error: string? }` |
-
----
-
-## 🔧 Job Protocol
-
-The wire protocol between pool and worker is two `Actor:SendMessage` calls:
-
-```
-Pool → Worker:   "RunJob"    (jobId: number, jobName: string, jobInput: any)
-Worker → Pool:   "JobResult" (jobId: number, ok: boolean, payload: any)
-```
-
-The worker enters `task.desynchronize()` before running the job, then calls `task.synchronize()` before sending the result back. Only the computation is parallel; the reply message is sent from the serial context.
-
-**Built-in jobs in `ActorWorker.server.luau`:**
-
-| Job name | Input shape | Output shape |
-| :--- | :--- | :--- |
-| `SortByKey` | `{ list: { table }, key: string, descending: boolean }` | Sorted `{ table }` |
-| `AggregatePerf` | `{ samples: { number } }` | `{ count: number, avg: number }` |
-
-To add a custom job, add an entry to the `Jobs` table in `ActorWorker.server.luau`:
-
-```lua
-Jobs.MyCustomJob = function(input)
-    -- pure computation only — no Instance access, no DataStore
-    return input.value * 2
-end
-```
-
----
-
-## 🚀 Examples
-
-### Example 1: Parallel pathfinding for 50 NPCs (batch heuristic)
-
-```lua
--- Each NPC submits a heuristic-only path estimate in parallel.
--- True A* still runs on-thread, but the expensive scoring is offloaded.
-
-local pathPool = ActorPool.new(script.Parent:GetChildren())  -- 4 worker Actors
-
-local function EstimatePaths(npcList: { { StartPos: Vector3, GoalPos: Vector3 } })
-    local threads = {}
-    for _, npc in ipairs(npcList) do
-        table.insert(threads, task.spawn(function()
-            local result = pathPool:Submit({
-                name  = "ScorePaths",  -- custom job registered in ActorWorker
-                input = { start = npc.StartPos, goal = npc.GoalPos },
-            })
-            if result.ok then
-                npc.Score = result.output
-            end
-        end))
-    end
-end
-```
-
-### Example 2: Batch AABB overlap checks (offline computation)
-
-```lua
--- Check which of 1000 bounding boxes overlap a query box — no Instance access needed.
-
+```luau
 local result = pool:Submit({
-    name  = "AABBOverlap",  -- pure math; add to ActorWorker Jobs
+    name = "SortByKey",
     input = {
-        boxes = serializedBBoxList,   -- { { min, max }, ... }
-        query = { min = qMin, max = qMax },
-    },
-})
-
-if result.ok then
-    local overlapping = result.output  -- indices of overlapping boxes
-end
-```
-
-### Example 3: Parallel filtering of large arrays
-
-```lua
--- Filter 10 000 leaderboard entries to top-100 by score, in parallel.
-
-local result = pool:Submit({
-    name  = "SortByKey",
-    input = {
-        list       = leaderboardSnapshot,  -- array of { UserId, Score }
-        key        = "Score",
+        list = leaderboardSnapshot,
+        key = "Score",
         descending = true,
     },
 })
 
 if result.ok then
-    local top100 = {}
-    for i = 1, math.min(100, #result.output) do
-        top100[i] = result.output[i]
-    end
+    print(result.output[1].Score)
+else
+    warn(result.error)
 end
 ```
 
 ---
 
-## ✅ Best Use Cases
+## 🔩 Built-in worker jobs
 
-- CPU-bound pure math: sorting, aggregation, AABB checks, distance calculations over large datasets.
-- Embarrassingly parallel workloads where each job is independent and stateless.
-- Batch operations that would otherwise block the main thread for > 1 ms.
+### `SortByKey`
 
-## 💡 Suggested Use Cases
+Input shape:
 
-- Parallel pathfinding heuristic scoring for 50+ NPCs.
-- Offline stat aggregation (leaderboards, performance reports).
-- Array transformation passes (filter, map, reduce) over datasets too large to process inline.
+```luau
+{
+    list: { { [string]: any } },
+    key: string,
+    descending: boolean,
+}
+```
 
-## ❌ Poor Use Cases / Anti-Patterns
+Behavior:
+- clones the list first with `table.clone`
+- sorts by `a[key]` / `b[key]`
+- rows with `nil` for the key sort to the end
+- descending mode flips the comparator
 
-- **State-dependent jobs** — Jobs that read or write server-side Lua tables shared with the main thread are unsafe in a desynchronized context. Use main-thread logic instead.
-- **Jobs that need `Instance` access** — Reading `workspace.Part.Position` inside a desynchronized Actor requires `task.synchronize()` first, eliminating the parallelism benefit.
-- **Sub-millisecond jobs** — `Submit` has overhead from message-passing, round-trip yield, and jobId bookkeeping. If a job completes in < 1 ms, the overhead likely exceeds the computation cost. Run it inline.
-- **Long-running jobs without timeout awareness** — The 30-second timeout prevents permanent thread leaks, but a job that takes 25 seconds will block the calling thread for 25 seconds. Split long jobs into smaller chunks.
+### `AggregatePerf`
+
+Input shape:
+
+```luau
+{ samples: { number } }
+```
+
+Output shape:
+
+```luau
+{ count: number, avg: number }
+```
+
+Behavior:
+- sums numeric samples
+- returns `avg = 0` when the list is empty
 
 ---
 
-## ⚠️ Common Pitfalls
+## 🚀 Real examples
 
-1. **Passing `Instance` references in `input`** — Actor message serialization cannot transmit `Instance` references. Pass IDs or serialized data instead, then resolve instances on the main thread after the job returns.
+### Example 1: Sort leaderboard rows
 
-2. **Using a single-worker pool for concurrent submissions** — If you call `Submit` from multiple threads simultaneously and have only one worker, jobs queue behind each other. Use at least as many workers as your maximum expected concurrency.
+```luau
+local result = pool:Submit({
+    name = "SortByKey",
+    input = {
+        list = leaderboardRows,
+        key = "Score",
+        descending = true,
+    },
+})
 
-3. **Forgetting to check `result.ok`** — `Submit` never throws. A failed or timed-out job returns `{ ok = false, error = "..." }`. Accessing `result.output` without checking `ok` returns nil for failures.
+if result.ok then
+    local top10 = {}
+    for i = 1, math.min(10, #result.output) do
+        top10[i] = result.output[i]
+    end
+end
+```
 
-4. **Adding stateful logic to `ActorWorker`** — The worker script is designed for pure functions. Adding module-level mutable state to `ActorWorker.server.luau` creates shared state across all jobs processed by that worker, which can cause data corruption under concurrent load.
+### Example 2: Aggregate frametime samples
+
+```luau
+local result = pool:Submit({
+    name = "AggregatePerf",
+    input = { samples = { 14.1, 15.0, 16.3, 14.8 } },
+})
+
+if result.ok then
+    print(result.output.count, result.output.avg)
+end
+```
+
+### Example 3: Add a custom pure-compute worker job
+
+```luau
+-- inside ActorWorker.server.luau
+Jobs.NormalizeWeights = function(input)
+    local total = 0
+    for _, value in ipairs(input.values) do
+        total += value
+    end
+    local out = {}
+    for i, value in ipairs(input.values) do
+        out[i] = total > 0 and (value / total) or 0
+    end
+    return out
+end
+```
 
 ---
 
-## 🔗 See Also
+## ⚠️ Edge cases and pitfalls
 
-- [Performance Tuning](Performance-Tuning)
-- [Architecture](Architecture)
-- [Glossary](Glossary)
+1. **No destroy API.** Construct a pool once per worker set; repeated `new()` calls on the same workers add more `BindToMessage("JobResult", ...)` listeners.
+
+2. **Empty worker list fails only on submit.** The constructor itself does not reject an empty array.
+
+3. **Results are always wrapped.** Always inspect `result.ok` before reading `result.output`.
+
+4. **The built-in worker script is server-only.** `ActorWorker.server.luau` must already be present and running in the actors you pass in.
+
+5. **Do not pass live engine objects.** Actor messages should carry serializable data, not gameplay-side mutable objects or external side effects.
+
+---
+
+## 🔗 See also
+
+- [Performance-Tuning](Performance-Tuning)
+- [Pooling-Strategy](Pooling-Strategy)
+- [API-Types](API-Types)

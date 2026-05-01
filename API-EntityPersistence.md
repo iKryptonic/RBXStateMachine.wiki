@@ -1,82 +1,177 @@
 # API: EntityPersistence
 
-High-level entity serialisation manager that saves and loads `BaseEntity` state to and from a `DataStoreHandler` wrapper.
+High-level controller that serializes entity state into a versioned JSON envelope and stores it through the `DataStoreSystem` entity.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: This page reflects `EntityPersistence.luau` (204 lines) and `PersistenceManager/init.luau` (108 lines). Method return values are tuples. Auto-save via `Persistent = true` is handled by `PersistenceManager.SaveState`, not by `EntityPersistence` itself.
+> **Audit scope (2026-05):** This page was verified against:
+> - `FSM/Orchestrator/Core/Factory/PersistenceManager/EntityPersistence.luau`
+> - `FSM/Orchestrator/Core/Factory/PersistenceManager/init.luau`
+> - `FSM/Orchestrator/Core/Factory/BaseEntity.luau`
+> - `FSM/Orchestrator/Core/DataStore/Entity/DataStoreEntity.luau`
+> - `FSM/Orchestrator/Core/Settings.luau`
+>
+> `EntityPersistence` talks to a **runtime DataStore facade** whose actual call shape is `DataStoreReference:GetAsync(datastoreName, key, maxRetries?)`, not the type-only `DataStore:GetAsync(key)` form described in `Types.luau`.
 
 ---
 
 ## 🎯 Overview
 
-`EntityPersistence` bridges the entity system and DataStore storage. It knows how to serialise an entity into a versioned JSON envelope, write it to a DataStore key, read it back, and feed the decoded data into the entity's `Deserialize` method.
+`EntityPersistence` sits between `BaseEntity` serialization and Roblox DataStores.
 
-In normal usage you do not call `EntityPersistence.new()` directly. The **`PersistenceManager`** (a singleton accessed via `Orchestrator.Persistence`) wraps it and exposes two convenience methods — `LoadState(entity, key)` and `SaveState(entity)` — that handle controller lifecycle, key stamping, and `_IsPersistent` context marking automatically. Use `PersistenceManager` unless you need a custom DataStore configuration that differs from the global `Settings.DataStore` values.
+- **`Save`** calls `entity:Serialize()`, wraps the result in a JSON envelope, and writes it.
+- **`Load`** reads the raw payload, decodes it, and calls `entity:Deserialize(data)`.
+- **`Update`** performs an atomic `UpdateAsync` mutation on the stored `data` field.
+- **`Delete`** removes the key.
 
-The **envelope** written to every key has this JSON shape:
+Most code should not instantiate the controller manually. Use the singleton facade exposed through `Factory.PersistenceManager`:
 
-```json
-{
-    "version": 1,
-    "updatedAt": 1706240000,
-    "data": { "...entity fields..." },
-    "meta": { "...optional metadata..." }
+- `PersistenceManager.LoadState(entity, key)`
+- `PersistenceManager.SaveState(entity)`
+
+That wrapper lazily resolves the server-created `DataStoreSystem` entity and stamps `_IsPersistent` / `_PersistenceKey` into entity context.
+
+---
+
+## 🧱 Runtime Types
+
+### `PersistenceConfig`
+
+```luau
+type RuntimeDataStoreReference = {
+    GetAsync: (self: any, datastoreName: string, key: string, maxRetries: number?) -> any,
+    SetAsync: (self: any, datastoreName: string, key: string, value: any, maxRetries: number?) -> any,
+    UpdateAsync: (self: any, datastoreName: string, key: string, transform: (any) -> any, maxRetries: number?) -> any,
+    RemoveAsync: (self: any, datastoreName: string, key: string, maxRetries: number?) -> any,
+}
+
+type PersistenceConfig = {
+    DataStoreName: string,
+    KeyPrefix: string?,
+    DataStoreReference: RuntimeDataStoreReference,
 }
 ```
 
-Key composition follows the pattern `KeyPrefix:key`. The global defaults are `KeyPrefix = "Entity"` and `DataStoreName = "EntityPersistence"` (both in `Settings.DataStore`), so the default key for `"Player_123"` is `"Entity:Player_123"`.
+### Stored envelope shape
 
-`EntityPersistence` is **server-only**. `PersistenceManager.Initialize` returns early on the client; all `LoadState`/`SaveState` calls assert `RunService:IsServer()`.
+```json
+{
+  "version": 1,
+  "updatedAt": 1706240000,
+  "data": { "...persisted fields...": "..." },
+  "meta": { "...caller metadata...": "..." }
+}
+```
+
+> [!NOTE]
+> The envelope `version` is hard-coded to `1` by `encodePayload(...)`. It is **not** the runtime entity version used by replication (`entity.Version`, `_v`, `_versionHistory`). See [Versioning](Versioning).
+
+---
+
+## 🔄 Save / Load Data Flow
+
+```mermaid
+sequenceDiagram
+    participant Caller
+    participant PM as PersistenceManager
+    participant EP as EntityPersistence controller
+    participant E as Entity
+    participant DS as DataStoreSystem
+    participant Roblox as DataStoreService
+
+    Caller->>PM: LoadState(entity, key)
+    PM->>EP: Load(entity, key)
+    EP->>DS: GetAsync(DataStoreName, KeyPrefix:key)
+    DS->>Roblox: GetAsync(key)
+    Roblox-->>DS: raw payload / nil
+    DS-->>EP: raw payload / error
+    EP->>EP: decodePayload(raw)
+    EP->>E: Deserialize(data)
+    EP-->>PM: (ok, data, err)
+
+    Caller->>PM: SaveState(entity)
+    PM->>EP: Save(entity, key)
+    EP->>E: Serialize()
+    EP->>EP: encodePayload(data, meta)
+    EP->>DS: SetAsync(DataStoreName, KeyPrefix:key, json)
+    DS->>Roblox: SetAsync(key, json)
+    Roblox-->>DS: result / error
+    DS-->>EP: result / error
+    EP-->>PM: (ok, err)
+```
 
 ---
 
 ## 🔧 API Reference
 
-### `EntityPersistence.new(config)`
+### `EntityPersistence.Initialize(Util: any) -> ()`
 
-- **Summary**: Creates a new persistence controller bound to a specific DataStore reference and configuration.
+Initializes module-level logging.
+
+- Must run before `EntityPersistence.new(...)`.
+- Idempotent.
+- Called automatically by `PersistenceManager.Initialize(Util)`.
+
+---
+
+### `EntityPersistence.new(config: PersistenceConfig) -> EntityPersistence`
+
+Constructs a controller bound to one DataStore name, one key prefix, and one concrete runtime facade.
+
 - **Parameters**:
-  - `config` (`PersistenceConfig`): Table with fields:
-    - `DataStoreName` (`string`): The DataStore name to read/write.
-    - `KeyPrefix` (`string?`): Prefix prepended to all keys as `prefix:key`. Empty string or `nil` = no prefix.
-    - `DataStoreReference` (`any`): A `DataStore` wrapper (from `DataStoreHandler.get(...)`). Must expose `GetAsync`, `SetAsync`, `UpdateAsync`, and `RemoveAsync`.
-- **Returns**: `EntityPersistence` controller instance with `Save`, `Load`, `Update`, and `Delete` methods.
-- **Behavior / Edge Cases**:
-  - Asserts `Initialized`, `config.DataStoreName`, and `config.DataStoreReference` via `ValidateRequest()`. Missing either will error.
-  - Logs INFO on creation.
-  - Calling `new(...)` before `EntityPersistence.Initialize(Util)` has been called will error.
+  - `config.DataStoreName` (`string`)
+  - `config.KeyPrefix` (`string?`)
+  - `config.DataStoreReference` (`RuntimeDataStoreReference`)
+- **Asserts**:
+  - module initialized,
+  - `DataStoreName` present,
+  - `DataStoreReference` present.
+- **Returns**: controller with `Save`, `Load`, `Update`, `Delete`.
 
 ```lua
 local controller = EntityPersistence.new({
-    DataStoreName = "PlayerSaves",
-    KeyPrefix = "Player",
-    DataStoreReference = DataStoreHandler.get("PlayerSaves"),
+    DataStoreName = "EntityPersistence",
+    KeyPrefix = "Entity",
+    DataStoreReference = Orchestrator.GetEntity("DataStoreSystem"),
 })
 ```
 
 ---
 
-### `controller:Save(entity, key, metadata?)`
+### `controller:Save(entity: any, key: string, metadata: { [string]: any }?) -> (boolean, string?)`
 
-- **Summary**: Serialises the entity and writes the versioned envelope to the DataStore under the composed key.
-- **Parameters**:
-  - `entity` (`any`): Entity instance. Must have a `Serialize()` method.
-  - `key` (`string`): The base key. Stored as `KeyPrefix:key` (e.g. `"Player:Player_123"`).
-  - `metadata` (`{ [string]: any }?`): Optional data to include in the envelope's `meta` field.
-- **Returns**: `(ok: boolean, err: string?)`.
-- **Behavior / Edge Cases**:
-  - Calls `entity:Serialize()` to obtain the data table. If `Serialize` is missing, returns `(false, "EntityMissingSerialize")` without making a DataStore call.
-  - Encodes the payload with `HttpService:JSONEncode`. If encoding fails (e.g. non-serialisable value), returns `(false, "SerializeFailed")`.
-  - Calls `DataStore:SetAsync(DataStoreName, composedKey, encodedPayload)`. If the DataStore call returns a falsy result, returns `(false, "DatastoreFail")`.
-  - Subject to the DataStoreHandler 7-second throttle on `composedKey`. If throttled, `SetAsync` returns `(false, nil, "Throttled")`, which `Save` surfaces as `(false, "DatastoreFail")`.
-  - Logs INFO on success.
-- **Errors / Failure Modes**:
-  - `"EntityMissingSerialize"` — entity has no `Serialize` method.
-  - `"SerializeFailed"` — `JSONEncode` threw (likely a non-serialisable value in entity data).
-  - `"DatastoreFail"` — DataStore write returned nil/false or was throttled.
+Serializes the entity and writes a JSON envelope to `makeKey(KeyPrefix, key)`.
+
+#### Exact behavior
+
+1. Verifies `entity.Serialize` exists.
+2. Calls `entity:Serialize()`.
+3. Calls `encodePayload(data, metadata)`.
+4. Calls:
+   ```lua
+   DataStore:SetAsync(config.DataStoreName, makeKey(config.KeyPrefix, key), payload)
+   ```
+5. Returns `(true, nil)` on success.
+
+#### Failure modes
+
+| Error | Trigger |
+| :--- | :--- |
+| `EntityMissingSerialize` | `entity` missing or has no `Serialize` method |
+| `SerializeFailed` | `HttpService:JSONEncode(...)` threw |
+| `DatastoreFail` | `SetAsync` missing or the runtime call threw |
+
+#### Edge cases
+
+- `metadata` defaults to `{}` inside the envelope.
+- The actual return value from Roblox `SetAsync` is ignored; only thrown errors matter.
+- There is no framework throttle here.
 
 ```lua
-local ok, err = controller:Save(playerEntity, "Player_123")
+local ok, err = controller:Save(playerEntity, "Player_123", {
+    ServerJobId = game.JobId,
+    SavedBy = "PlayerRemoving",
+})
+
 if not ok then
     warn("Save failed:", err)
 end
@@ -84,66 +179,104 @@ end
 
 ---
 
-### `controller:Load(entity, key)`
+### `controller:Load(entity: any, key: string) -> (boolean, { [string]: any }?, string?)`
 
-- **Summary**: Reads the raw DataStore value, decodes the envelope, and calls `entity:Deserialize(data)` to restore state.
-- **Parameters**:
-  - `entity` (`any`): Entity instance. Should have a `Deserialize(data)` method (called if present).
-  - `key` (`string`): Base key (composed to `KeyPrefix:key` internally).
-- **Returns**: `(ok: boolean, data: { [string]: any }?, err: string?)`.
-- **Behavior / Edge Cases**:
-  - Returns `(true, nil, nil)` when the key does not exist in the DataStore (first-time player). This is not an error.
-  - Wraps `decodePayload` in `pcall`. If decoding fails (malformed JSON), returns `(false, nil, "DecodeFailed: <detail>")`.
-  - If the raw value is already a table (not a JSON string), treats it as pre-decoded and skips `JSONDecode`.
-  - After decoding, calls `entity:Deserialize(data)` if the method exists. This is where migration logic lives.
-  - Logs INFO on success.
-- **Errors / Failure Modes**:
-  - `"DecodeFailed: <reason>"` — envelope was not valid JSON or decoding raised an error.
+Reads, decodes, and optionally deserializes the stored payload.
+
+#### Exact behavior
+
+1. Calls:
+   ```lua
+   DataStore:GetAsync(config.DataStoreName, makeKey(config.KeyPrefix, key))
+   ```
+2. If the raw value is `nil`, returns `(true, nil, nil)`.
+3. Runs `decodePayload(raw)` inside `pcall`.
+4. If `entity.Deserialize` exists, calls `entity:Deserialize(data)`.
+5. Returns `(true, data, nil)` on success.
+
+#### Failure modes
+
+| Error | Trigger |
+| :--- | :--- |
+| `DatastoreFail` | runtime `GetAsync` threw |
+| `DecodeFailed: <detail>` | malformed JSON / bad payload shape caused `decodePayload` to throw |
+
+#### Edge cases
+
+- `raw` may be either a JSON string **or** a table. `decodePayload` accepts both.
+- If `decodePayload` sees a table, it returns that table directly as `data` and `nil` as `meta`.
+- `meta` is **not** forwarded to `entity:Deserialize(...)`.
+- For `BaseEntity` subclasses, `Deserialize` writes through `__newindex`, so loaded values land in `Pending` + `_cache`, not immediately into committed `Data`.
+
+> [!CAUTION]
+> `PersistenceManager.LoadState(...)` does **not** call `entity:UpdateEntity()` after `Deserialize`. For mutable `BaseEntity` instances, loaded values become visible through proxy reads immediately, but they do not produce a version bump or committed `Data` snapshot until a later `UpdateEntity()`.
 
 ```lua
 local ok, data, err = controller:Load(playerEntity, "Player_123")
 if not ok then
     warn("Load failed:", err)
 elseif data == nil then
-    print("No save found — using defaults")
+    print("First-time player; using schema defaults")
 end
 ```
 
 ---
 
-### `controller:Update(key, mutateFn)`
+### `controller:Update(key: string, mutateFn: (data: { [string]: any }) -> { [string]: any }) -> (boolean, string?)`
 
-- **Summary**: Performs a transactional read-modify-write on the envelope's `data` field without loading the full entity.
-- **Parameters**:
-  - `key` (`string`): Base key.
-  - `mutateFn` (`(data: { [string]: any }) -> { [string]: any }`): Receives the current decoded `data` table (or `{}` if key is empty); must return the new data table to write back.
-- **Returns**: `(ok: boolean, err: string?)`.
-- **Behavior / Edge Cases**:
-  - Internally calls `DataStore:UpdateAsync(...)`, which is atomic on the DataStore level.
-  - The Roblox transform function decodes the old value, calls `mutateFn`, and re-encodes the result inside the envelope (preserving the `meta` field).
-  - `mutateFn` may be called multiple times on contention — keep it pure.
-  - Returns `(false, "DatastoreFail")` if `UpdateAsync` returns `nil`.
-  - Subject to the 7-second throttle on the composed key.
+Performs an atomic DataStore update against the envelope's `data` field.
+
+#### Exact behavior
+
+`EntityPersistence` passes a transform into `DataStore:UpdateAsync(...)` that:
+
+1. starts with `current = {}` and `meta = {}`,
+2. if `old` exists, attempts `decodePayload(old)` inside `pcall`,
+3. if decoding succeeds, uses decoded `data` and `meta`,
+4. computes `nextData = mutateFn(current) or current`,
+5. writes `encodePayload(nextData, meta)` back.
+
+#### Failure modes
+
+| Error | Trigger |
+| :--- | :--- |
+| `DatastoreFail` | runtime `UpdateAsync` threw or returned `nil` |
+
+#### Edge cases
+
+- `mutateFn` is executed inside Roblox `UpdateAsync`; it may run multiple times.
+- Returning `nil` or `false` from `mutateFn` does **not** abort the write; the code falls back to `current` because of `or current`.
+- If an existing payload is corrupt, decode failure is swallowed inside `Update`, and the mutation proceeds from `{}` + `{}`.
+- Existing `meta` is preserved across updates when decoding succeeds.
+- `updatedAt` is rewritten by `encodePayload(...)`; envelope `version` stays `1`.
 
 ```lua
 local ok, err = controller:Update("Player_123", function(data)
-    data.totalPlaytime = (data.totalPlaytime or 0) + sessionSeconds
+    data.TotalSessions = (data.TotalSessions or 0) + 1
+    data.LastSeenAt = os.time()
     return data
 end)
 ```
 
 ---
 
-### `controller:Delete(key)`
+### `controller:Delete(key: string) -> (boolean, string?)`
 
-- **Summary**: Removes the key from the DataStore.
-- **Parameters**:
-  - `key` (`string`): Base key.
-- **Returns**: `(ok: boolean, err: string?)`.
-- **Behavior / Edge Cases**:
-  - Calls `DataStore:RemoveAsync(DataStoreName, composedKey)`.
-  - Logs INFO on deletion.
-  - Always returns `(true, nil)` in the current implementation (even if the key did not exist).
+Removes the composed key from the DataStore.
+
+#### Exact behavior
+
+```lua
+DataStore:RemoveAsync(config.DataStoreName, makeKey(config.KeyPrefix, key))
+```
+
+- Returns `(false, "DatastoreFail")` if `RemoveAsync` is missing or throws.
+- Returns `(true, nil)` otherwise.
+
+#### Edge cases
+
+- There is no distinction between “deleted existing key” and “key did not exist”.
+- The removed value is ignored.
 
 ```lua
 local ok, err = controller:Delete("Player_123")
@@ -151,114 +284,198 @@ local ok, err = controller:Delete("Player_123")
 
 ---
 
-## 📋 Method Inventory
+## 🧭 PersistenceManager Wrapper
 
-### `EntityPersistence` (static)
+### `PersistenceManager.Initialize(Util: any) -> ()`
 
-| Method | Signature | Returns | Notes |
-| :--- | :--- | :--- | :--- |
-| `Initialize` | `(Util) -> ()` | `()` | Framework internal; creates Logger |
-| `new` | `(config: PersistenceConfig) -> EntityPersistence` | Controller | Validates config; asserts DataStoreReference present |
+- Server-only.
+- Initializes `EntityPersistence`.
+- Stores `_core`, `_settings`, and `_logger`.
+- Does **not** construct the controller immediately.
 
-### Controller Instance Methods
+### Lazy controller resolution
 
-| Method | Signature | Returns | Error Codes |
-| :--- | :--- | :--- | :--- |
-| `Save` | `(entity, key, metadata?) -> (boolean, string?)` | Tuple | `EntityMissingSerialize`, `SerializeFailed`, `DatastoreFail` |
-| `Load` | `(entity, key) -> (boolean, {...}?, string?)` | Tuple | `DecodeFailed: <detail>` |
-| `Update` | `(key, mutateFn) -> (boolean, string?)` | Tuple | `DatastoreFail` |
-| `Delete` | `(key) -> (boolean, string?)` | Tuple | — (always `true` currently) |
-
-### `PersistenceManager` (singleton convenience wrapper)
-
-| Method | Signature | Notes |
-| :--- | :--- | :--- |
-| `LoadState` | `(entity, key) -> ()` | Sets `_IsPersistent` + `_PersistenceKey`; calls `Load` |
-| `SaveState` | `(entity) -> ()` | Reads `_IsPersistent` from context; calls `Save` if set |
-
----
-
-## 🏗️ Architecture Notes
-
-### Envelope Schema (every field)
-
-| Field | Type | Description |
-| :--- | :--- | :--- |
-| `version` | `number` | Always `1` in the current implementation. Reserved for future migration dispatch. |
-| `updatedAt` | `number` | Unix timestamp (`os.time()`) at the moment of write. |
-| `data` | `table` | The entity's serialised properties — whatever `entity:Serialize()` returns. |
-| `meta` | `table` | Caller-supplied metadata passed to `Save(..., metadata)`. Defaults to `{}`. |
-
-### Key Composition
-
-`makeKey(prefix, key)` concatenates as `prefix .. ":" .. key`. If `prefix` is empty or `nil`, the raw `key` is used without modification. The global settings defaults (`KeyPrefix = "Entity"`) mean a call with `key = "Player_123"` writes to DataStore key `"Entity:Player_123"`.
-
-### Lazy Controller in PersistenceManager
-
-`PersistenceManager` does not create the `EntityPersistence` controller at `Initialize` time. Instead, `GetController()` defers creation to the first `LoadState` or `SaveState` call, at which point it retrieves the `DataStoreSystem` entity from the Registry and uses it as `DataStoreReference`. This avoids a dependency cycle during startup. If `DataStoreSystem` is not registered, operations log a WARN and become no-ops.
-
----
-
-## 🚀 Examples
-
-### Example 1: Explicit Save on Player Leaving
+`GetController()` does this on first use:
 
 ```lua
--- Server Script
-game.Players.PlayerRemoving:Connect(function(player)
-    local entity = Orchestrator.GetEntity("Player_" .. player.UserId)
-    if not entity then return end
+local DataStoreSystem = PersistenceManager._core.Factory.Registry.GetEntity("DataStoreSystem")
+PersistenceManager.Controller = EntityPersistence.new({
+    DataStoreName = Settings.DataStore.DataStoreName,
+    KeyPrefix = Settings.DataStore.KeyPrefix,
+    DataStoreReference = DataStoreSystem,
+})
+```
 
-    local ok, err = controller:Save(entity, "Player_" .. player.UserId)
-    if not ok then
-        warn(string.format("[PlayerSave] Failed for %s: %s", player.Name, tostring(err)))
+If `DataStoreSystem` is missing, the manager logs:
+
+```text
+DataStoreSystem not found. Persistence disabled.
+```
+
+and returns `nil`.
+
+### `PersistenceManager.LoadState(entity: any, key: string) -> ()`
+
+- Asserts:
+  - initialized,
+  - server-only,
+  - `Settings.DataStore.PersistenceEnabled == true`.
+- Sets context:
+  - `_PersistenceKey = key`
+  - `_IsPersistent = true`
+- Delegates to `controller:Load(entity, key)`.
+- Logs success or error.
+
+### `PersistenceManager.SaveState(entity: any) -> ()`
+
+- Same assertions as `LoadState`.
+- Returns early unless `entity._privateProperties.Context._IsPersistent` is truthy.
+- Uses `_PersistenceKey` if present, otherwise `Context.EntityId`.
+- Delegates to `controller:Save(entity, key)`.
+
+### Automatic framework integration
+
+`Factory.CreateEntity(...)` hooks persistence in two places when `params.Persistent` is truthy:
+
+1. **On create**
+   ```lua
+   Factory.PersistenceManager.LoadState(entity, params.PersistenceKey or entityId)
+   ```
+2. **On every `StateUpdated` event**
+   ```lua
+   task.defer(function()
+       Factory.PersistenceManager.SaveState(entity)
+   end)
+   ```
+3. **On destroy**
+   ```lua
+   Factory.PersistenceManager.SaveState(entity)
+   ```
+
+---
+
+## 📦 Envelope Reference
+
+| Field | Type | Written by | Notes |
+| :--- | :--- | :--- | :--- |
+| `version` | `number` | `encodePayload` | Always `1` |
+| `updatedAt` | `number` | `encodePayload` | `os.time()` at write time |
+| `data` | `{ [string]: any }` | `entity:Serialize()` / `Update` | Persisted entity data |
+| `meta` | `{ [string]: any }` | caller metadata / preserved by `Update` | Optional auxiliary data |
+
+### Key composition
+
+```lua
+local function makeKey(prefix: string?, key: string): string
+    if prefix and prefix ~= "" then
+        return prefix .. ":" .. key
     end
-end)
+    return key
+end
 ```
 
-### Example 2: Auto-Save via `Persistent = true`
+Examples:
 
-When you create an entity with `Persistent = true` in `Orchestrator.CreateEntity`, the framework calls `PersistenceManager.LoadState` at creation and `PersistenceManager.SaveState` on each committed entity update automatically. You don't call `Save`/`Load` manually:
+| `KeyPrefix` | `key` | Final DataStore key |
+| :--- | :--- | :--- |
+| `"Entity"` | `"Player_123"` | `"Entity:Player_123"` |
+| `"Door"` | `"FrontGate"` | `"Door:FrontGate"` |
+| `nil` | `"RawKey"` | `"RawKey"` |
+
+---
+
+## ⚠️ Failure Modes Summary
+
+| Surface | Failure | Result |
+| :--- | :--- | :--- |
+| `EntityPersistence.new` | not initialized / missing config | assertion failure |
+| `Save` | no `Serialize` method | `(false, "EntityMissingSerialize")` |
+| `Save` | JSON encode error | `(false, "SerializeFailed")` |
+| `Save` / `Load` / `Update` / `Delete` | runtime DataStore error | `(false, "DatastoreFail")` |
+| `Load` | bad stored JSON | `(false, nil, "DecodeFailed: ...")` |
+| `PersistenceManager.LoadState/SaveState` | client-side call | assertion failure |
+| `PersistenceManager.LoadState/SaveState` | persistence disabled in settings | assertion failure |
+| `PersistenceManager.GetController` | `DataStoreSystem` missing | logs warning, no-op |
+
+---
+
+## 🧩 Edge Cases You Need to Know
+
+1. **Load of a missing key is success, not failure.** `(true, nil, nil)` means “new save”.
+2. **Envelope `version` is not runtime entity version.** It never increments beyond `1` in audited source.
+3. **`meta` is preserved by `Update`, but ignored by `Load`.** `entity:Deserialize(...)` only receives `data`.
+4. **`Update` can overwrite corrupt payloads silently.** Decode failures inside `Update` fall back to `{}` instead of erroring.
+5. **`Delete` cannot confirm the key existed.** It only reports whether `RemoveAsync` threw.
+6. **Auto-save happens on every `StateUpdated` for `Persistent` entities.** If your entity mutates extremely often, you are responsible for controlling update frequency above this layer.
+
+---
+
+## 🚀 Real Code Examples
+
+### Example 1: Manual controller with the real runtime facade
 
 ```lua
--- Entity module definition (in the Entities/ folder)
-local PlayerEntity = {
-    Schema = {
-        Coins   = { Type = "number", Default = 0,    Persist = true, Replicate = true },
-        Level   = { Type = "number", Default = 1,    Persist = true, Replicate = true },
-        Session = { Type = "string", Default = "",   Persist = false, Replicate = false },
-    }
-}
+local dataStoreSystem = Orchestrator.GetEntity("DataStoreSystem")
+if not dataStoreSystem then
+    error("DataStoreSystem not available")
+end
 
--- Creating the entity (Server Script)
-Orchestrator.CreateEntity({
-    Name        = "PlayerEntity",
-    EntityId    = "Player_" .. player.UserId,
-    Persistent  = true,   -- triggers LoadState on creation, SaveState on commit
-    Context     = { Instance = player },
-})
-```
-
-> [!NOTE]
-> Only schema fields with `Persist = true` are included in the serialised output. Fields with `Persist = false` (like `Session` above) are never written to the DataStore.
-
-### Example 3: Batch Update Across Many Keys
-
-Use `Update` to patch stored data without loading entities into memory — ideal for data migrations or backend corrections:
-
-```lua
--- Script run from a standalone server (not during normal gameplay)
 local controller = EntityPersistence.new({
-    DataStoreName    = "PlayerSaves",
-    KeyPrefix        = "Player",
-    DataStoreReference = DataStoreHandler.get("PlayerSaves"),
+    DataStoreName = "EntityPersistence",
+    KeyPrefix = "Entity",
+    DataStoreReference = dataStoreSystem,
 })
 
-local playerIds = { "12345", "67890", "11111" } -- batch of player IDs
+local ok, err = controller:Save(playerEntity, "Player_123", {
+    SavedAtServer = game.JobId,
+})
+```
+
+### Example 2: Load then explicitly commit for a mutable `BaseEntity`
+
+```lua
+local ok, data, err = controller:Load(playerEntity, "Player_123")
+if not ok then
+    warn(err)
+    return
+end
+
+if data and playerEntity.UpdateEntity then
+    -- Commit deserialized Pending values into Data/version history.
+    playerEntity:UpdateEntity()
+end
+```
+
+### Example 3: Let the framework auto-load / auto-save
+
+```lua
+local entity = Orchestrator.CreateEntity({
+    EntityClass = "PlayerEntity",
+    EntityId = "Player_" .. player.UserId,
+    Persistent = true,
+    PersistenceKey = "Player_" .. player.UserId,
+    Context = {
+        Instance = player,
+        OwnerId = script.Name,
+    },
+})
+```
+
+What happens:
+
+1. `Factory.CreateEntity(...)` creates the entity.
+2. `PersistenceManager.LoadState(...)` loads persisted data.
+3. Every later `entity:UpdateEntity()` triggers `StateUpdated`.
+4. The factory listener defers `PersistenceManager.SaveState(entity)`.
+5. Destroy also triggers a final save.
+
+### Example 4: Offline patch with `Update`
+
+```lua
+local playerIds = { "123", "456", "789" }
 
 for _, id in ipairs(playerIds) do
-    local ok, err = controller:Update(id, function(data)
-        -- Fix a negative-coins bug
+    local ok, err = controller:Update("Player_" .. id, function(data)
         if type(data.Coins) == "number" and data.Coins < 0 then
             data.Coins = 0
         end
@@ -266,83 +483,16 @@ for _, id in ipairs(playerIds) do
     end)
 
     if not ok then
-        warn("Patch failed for", id, ":", err)
+        warn("Patch failed for", id, err)
     end
-
-    task.wait(8) -- respect the 7-second throttle per key
 end
 ```
-
-### Example 4: Load with Migration in Deserialize Override
-
-Override `Deserialize` in an entity subclass to handle schema changes between game versions. The `version` field in the envelope is available via the `meta` field in Load, but migration logic is typically driven by inspecting the `data` shape itself:
-
-```lua
--- In WarriorEntity.luau
-local WarriorEntity = BaseEntity:Extend({
-    Name = "WarriorEntity",
-    Schema = {
-        Experience = { Type = "number", Default = 0, Persist = true },
-        -- 'Level' was removed in v2; renamed to 'Experience'
-    }
-})
-
-function WarriorEntity:Deserialize(data)
-    -- v1 → v2 migration: rename 'Level' to 'Experience'
-    if data.Level ~= nil and data.Experience == nil then
-        data.Experience = data.Level * 1000
-        data.Level = nil
-    end
-
-    -- Delegate to base implementation to apply validated fields
-    self.Super:Deserialize(data)
-end
-```
-
-> [!TIP]
-> See [Versioning](Versioning) for a full treatment of chained migrations (v1 → v2 → v3) and the migration matrix for add/remove/rename/type-change operations.
-
----
-
-## ✅ Best Use Cases
-
-- **Player join / leave persistence**: Load on `PlayerAdded`, save on `PlayerRemoving`. The 7-second throttle prevents accidental duplicate writes.
-- **Auto-save with `Persistent = true`**: Let the framework handle save timing. No explicit calls needed.
-- **Versioned data migrations**: Override `Deserialize` to transform legacy data shapes before they are applied to the entity proxy.
-- **Explicit metadata**: Pass a `metadata` table to `Save` to store auxiliary information (last login, client version, server ID) alongside entity data.
-
-## 💡 Suggested Use Cases
-
-- **Selective saves**: Call `Save` only on the subset of entities that actually changed during a session, rather than saving all persistent entities on shutdown.
-- **Corruption recovery**: On a `"DecodeFailed"` error from `Load`, log the raw DataStore value and fall back to defaults rather than blocking the player.
-- **Admin batch corrections**: Use `Update` in a one-off server script to patch bad data across many player saves without requiring players to log in.
-
-## ❌ Poor Use Cases / Anti-Patterns
-
-- **Calling `Save` after every property change**: Each `Save` goes through `SetAsync`, which is throttled at 7 seconds per key. Saving on every `UpdateEntity` commit will hit the throttle immediately. Use `Persistent = true` auto-save or save only on session boundaries.
-- **Running on the client**: `PersistenceManager` asserts `RunService:IsServer()`. Client-side persistence calls will error. Use server-authoritative save/load only.
-- **Saving non-persistent entities**: Entities without `Persist = true` schema fields will serialize an empty `data` table. Calling `Save` on them wastes a DataStore write.
-- **Treating `(true, nil)` from `Load` as an error**: A `nil` data return from `Load` means the key doesn't exist yet (new player). This is expected and correct — do not warn or retry.
-
----
-
-## ⚠️ Common Pitfalls
-
-1. **Missing `DataStoreReference`**: `EntityPersistence.new` asserts `config.DataStoreReference`. Passing only `DataStoreName` and `KeyPrefix` without the reference will error. When using `PersistenceManager`, this is handled for you via the lazy-loaded `DataStoreSystem` entity.
-
-2. **Throttle cascades from `Save`**: `Save` calls `SetAsync` internally. If you call `Save` and then `Update` on the same key within 7 seconds, `Update` will return `(false, "DatastoreFail")` due to the throttle. Space out writes or batch changes into a single `Update`.
-
-3. **`Deserialize` not called on new entities**: `Load` only calls `entity:Deserialize(data)` when `raw ~= nil`. For brand-new players (no save), `Deserialize` is never called, so entity defaults must be set in the schema `Default` fields, not in `Deserialize`.
-
-4. **`meta` is not the envelope version**: The `meta` field in the envelope stores whatever you pass as `metadata` to `Save`. The `version` field (always `1`) is a separate envelope-level field. Do not conflate the two when writing migration logic.
-
-5. **`Delete` always returns `(true, nil)`**: The current implementation doesn't surface `RemoveAsync` errors. Do not rely on the return value of `Delete` to confirm the key was actually removed.
 
 ---
 
 ## 🔗 See Also
 
-- [API: DataStoreHandler](API-DataStoreHandler) — the underlying `DataStore` wrapper used as `DataStoreReference`
-- [Versioning](Versioning) — envelope schema details, migration patterns, `Deserialize` override recipes
-- [API: BaseEntity](API-BaseEntity) — `Serialize`, `Deserialize`, and `Persist` schema flag documentation
-- [API: Settings](API-Settings) — `DataStore.DataStoreName`, `DataStore.KeyPrefix`, `DataStore.PersistenceEnabled`
+- [API: DataStoreHandler](API-DataStoreHandler) — actual `DataStoreSystem` runtime surface and retry FSM
+- [Versioning](Versioning) — runtime entity versions vs persistence envelope version
+- [Pooling Strategy](Pooling-Strategy) — pooled entities and persistence interaction on reuse
+- [API: BaseEntity](API-BaseEntity) — `Serialize`, `Deserialize`, `UpdateEntity`

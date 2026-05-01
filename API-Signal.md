@@ -1,313 +1,223 @@
 # API: Signal
 
-A lightweight, high-performance custom event system that replaces `BindableEvent`.
+`Signal` is the framework's lightweight event primitive: connect handlers, fire payloads, wait for the next occurrence, and destroy all listeners without using `BindableEvent`.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: This page reflects `FSM/Orchestrator/Core/Signal.luau` (82 lines).
+> **Docs audit note (2026-05)**: This page was re-audited against `FSM/Orchestrator/Core/Signal.luau`.
 
 ---
 
 ## 🎯 Overview
 
-`Signal` is RBXStateMachine's internal event primitive. It provides `Connect`, `Once`, `Fire`, `Wait`, and `Destroy` semantics identical to Roblox's `RBXScriptSignal`, but without `BindableEvent` overhead or the cross-script restrictions of native Roblox signals.
+The implementation is intentionally tiny:
 
-Internally, each signal maintains a `_handlers` array. `Fire` iterates that array **backward** (`#handlers` down to `1`). This means a handler that disconnects itself — or any handler registered before it — during a `Fire` call will not cause any subsequent handler to be skipped. Every handler is launched with `task.spawn`, so each runs in its own coroutine and cannot block the others.
+- handlers live in `self._handlers`
+- `Connect()` stores connection tables with `_handler`, `_signal`, and `Disconnect()`
+- `Fire(...)` snapshots the current connection array with `table.move(...)`
+- each handler runs in its own `task.spawn(...)`
+- `Wait()` is implemented with `Once(...)` + `coroutine.yield()`
 
-`Wait` is built on `Once`: it registers a one-shot connection that resumes the calling coroutine when the signal fires. Because `Wait` yields indefinitely, always pair it with a timeout guard when the signal might not fire.
-
-Signal instances appear throughout the framework: `StateUpdated` and `Destroyed` on entities; `Completed`, `Failed`, `Cancelled`, and `StateChanged` on state machines; `EntityRegistered` and `StateMachineRegistered` on the Registry. Pass any `Connection` to `entity:Manage()` or `fsm:Manage()` for automatic disconnection when the owner is destroyed.
+That gives you Roblox-signal-like ergonomics with explicit lifecycle control.
 
 ---
 
-## 🔧 API Reference
+## 🔌 Connection shape
 
-### `Signal.new()`
-- **Summary**: Creates a new Signal instance.
-- **Parameters**: None.
-- **Returns**: A new `Signal` with an empty `_handlers` array.
-- **Behavior / Edge Cases**:
-  - The returned signal is immediately usable — no extra initialization required.
+`Signal` does not export a separate module for connections, but `Connect()` / `Once()` return objects with this effective shape:
 
 ```luau
-local Signal = require(path.to.Signal)
-local mySignal = Signal.new()
+type Connection = {
+    _handler: (...any) -> (),
+    _signal: any,
+    Disconnect: (self: Connection) -> (),
+}
+```
+
+`Disconnect()`:
+
+- looks up itself in `signal._handlers`
+- removes that entry if found
+- sets `conn._handler = nil`
+- sets `conn._signal = nil`
+
+Calling `Disconnect()` twice is safe.
+
+---
+
+## 🔧 API reference
+
+### `Signal.new() -> Signal`
+
+Creates a new signal with an empty `_handlers` array.
+
+```luau
+local sig = Signal.new()
 ```
 
 ---
 
-### `Signal:Connect(handler)`
-- **Summary**: Registers a function to be called each time the signal fires.
-- **Parameters**:
-  - `handler` (`(...any) -> ()`): Called with the fire arguments on every subsequent `Fire`.
-- **Returns**: A `Connection` object with a `:Disconnect()` method.
-- **Behavior / Edge Cases**:
-  - Multiple handlers can be registered on the same signal; each gets its own `Connection`.
-  - The same function can be connected multiple times — each connection is independent.
-  - Handlers are stored in insertion order but iterated backward during `Fire` — later connections fire first.
-  - The `Connection` object holds a `_signal` back-reference. Call `:Disconnect()` to remove it from the list and nil that reference.
+### `Signal:Connect(handler: (...any) -> ()) -> Connection`
+
+Registers a persistent handler.
+
+**Side effects**
+- appends a new connection table to `_handlers`
+
+**Edge cases**
+- the same function can be connected multiple times; each call returns an independent connection
+- later connections are stored later in the array, but `Fire()` iterates the snapshot backward
 
 ```luau
-local conn = mySignal:Connect(function(value)
-    print("Received:", value)
-end)
-
--- Later, when you no longer need it:
-conn:Disconnect()
-```
-
----
-
-### `Connection:Disconnect()`
-- **Summary**: Removes this connection from the signal's handler list.
-- **Parameters**: None.
-- **Returns**: Nothing.
-- **Behavior / Edge Cases**:
-  - Safe to call multiple times — the second call is a no-op (the handler is already absent from the list).
-  - Safe to call from **inside the handler itself** during a `Fire` call. Because `Fire` iterates backward, removing the current entry does not cause any remaining entry to be skipped.
-  - Sets `_signal = nil` on the `Connection` object to break the reference cycle.
-
-```luau
-local conn = mySignal:Connect(function()
-    print("fired")
-end)
-conn:Disconnect() -- safe; calling again is also safe (no-op)
-```
-
----
-
-### `Signal:Once(handler)`
-- **Summary**: Registers a handler that automatically disconnects after the first `Fire`.
-- **Parameters**:
-  - `handler` (`(...any) -> ()`): Called exactly once, then disconnected.
-- **Returns**: A `Connection` (already auto-disconnects on first fire; you can call `:Disconnect()` early to cancel it).
-- **Behavior / Edge Cases**:
-  - Internally wraps `handler` in a `Connect` that calls `connection:Disconnect()` before invoking the original handler — the disconnect happens before the handler body executes.
-  - If the signal fires multiple times, only the first fire invokes the handler; subsequent fires are ignored.
-  - `Once` cannot be "re-armed" — if you need to listen for the next fire again, call `Once` again after the first fires.
-
-```luau
-mySignal:Once(function(result)
-    print("First fire only:", result)
+local conn = sig:Connect(function(value)
+    print("received", value)
 end)
 ```
 
 ---
 
-### `Signal:Fire(...)`
-- **Summary**: Invokes all currently registered handlers with the supplied arguments.
-- **Parameters**: `...` (any): Passed verbatim to every handler.
-- **Returns**: Nothing.
-- **Behavior / Edge Cases**:
-  - Each handler is launched via `task.spawn` — handlers run concurrently and cannot block each other or the caller.
-  - Iteration is **backward** (from `#handlers` down to `1`). A handler that calls `:Disconnect()` on itself removes an entry from the array without causing any preceding entry to be skipped.
-  - No guaranteed delivery order between handlers beyond the backward traversal. Do not write logic that assumes handler A runs before handler B.
-  - Firing with no listeners is a silent no-op.
-  - `Once` connections disconnect before their wrapped handler is spawned, so re-entrant `Fire` calls from within a `Once` handler will not double-fire that handler.
+### `Signal:Once(handler: (...any) -> ()) -> Connection`
+
+Registers a handler that disconnects itself before invoking the wrapped callback.
+
+**Behavior**
+- internally calls `Connect(function(...) connection:Disconnect(); handler(...) end)`
+- fires at most once unless you register a new `Once()` handler later
 
 ```luau
-mySignal:Fire(42, "hello")
--- All connected handlers receive (42, "hello") via task.spawn
+sig:Once(function(state)
+    print("first transition only", state)
+end)
 ```
 
 ---
 
-### `Signal:Wait()`
-- **Summary**: Yields the calling coroutine until the signal fires, then returns the fire arguments.
-- **Parameters**: None.
-- **Returns**: `...any` — the arguments passed to the next `Fire` call.
-- **Behavior / Edge Cases**:
-  - Implemented with `Once` + `coroutine.yield`. The calling thread is resumed via `task.spawn`, so execution continues on the next task step after the fire.
-  - **Blocks indefinitely** if the signal never fires. Always wrap with a timeout if the signal might not fire (see example below).
-  - Only captures the **next** fire — any fires before `Wait` is called are not queued.
+### `Signal:Fire(...: any) -> ()`
+
+Invokes the current listeners asynchronously.
+
+**Implementation details**
+- snapshots `self._handlers` with `table.move`
+- iterates that snapshot from back to front
+- only spawns handlers whose `conn._handler` is still non-`nil`
+
+**Why the snapshot matters**
+- disconnecting a listener during a fire does not corrupt iteration
+- if an earlier handler disconnects a later connection, that later snapshot entry now has `_handler = nil`, so it is skipped
+- `Destroy()` clears `self._handlers`, but handlers already captured in the snapshot may still run because `Destroy()` does not nil `_handler`
 
 ```luau
--- ✅ With timeout guard (recommended pattern)
-local function waitWithTimeout(signal, seconds)
-    local done = false
-    local captured = nil
-    signal:Once(function(...)
-        done = true
-        captured = { ... }
-    end)
-    local deadline = os.clock() + seconds
-    while not done and os.clock() < deadline do
-        task.wait()
-    end
-    if not done then
-        warn("waitWithTimeout: signal did not fire within", seconds, "seconds")
-    end
-    return done, captured
-end
-
-local ok, result = waitWithTimeout(mySignal, 5)
+sig:Fire(42, "hello")
 ```
 
 ---
 
-### `Signal:Destroy()`
-- **Summary**: Clears all handlers and severs all connection back-references.
-- **Parameters**: None.
-- **Returns**: Nothing.
-- **Behavior / Edge Cases**:
-  - Sets `_signal = nil` on every existing `Connection` object, breaking reference cycles.
-  - Clears the internal `_handlers` array via `table.clear`.
-  - Any `Connection` objects held by callers become inert: `:Disconnect()` becomes a no-op and the handler will never fire again.
-  - Does not nil the signal table itself — the object persists, but subsequent `Fire` calls silently do nothing (empty handler list). Subsequent `Connect` calls will add to the now-empty list.
-  - Called automatically by entities and state machines during their `Destroy` sequence.
+### `Signal:Wait() -> ...any`
+
+Yields until the next fire, then returns that payload.
+
+**Behavior**
+- captures `coroutine.running()`
+- registers a `Once()` handler that resumes the waiting thread via `task.spawn(thread, ...)`
+- returns `coroutine.yield()`
+
+**Edge cases**
+- there is no built-in timeout
+- only future fires count; earlier fires are not queued
 
 ```luau
-mySignal:Destroy()
--- All connections are now inert; further Fire() calls are no-ops
+local a, b = sig:Wait()
 ```
 
 ---
 
-## 📋 Method Inventory
+### `Signal:Destroy() -> ()`
+
+Clears the signal's live listener list.
+
+**Side effects**
+- sets `conn._signal = nil` for every currently registered connection
+- `table.clear(self._handlers)`
+
+**Important**
+- existing connection objects become inert because `_signal` is gone
+- the signal table itself still exists and can be reused with future `Connect()` calls
+
+```luau
+sig:Destroy()
+```
+
+---
+
+## 📋 Method inventory
 
 | Method | Signature | Returns | Notes |
 | :--- | :--- | :--- | :--- |
-| `Signal.new()` | `() -> Signal` | `Signal` | Constructor |
-| `Signal:Connect(handler)` | `((...any)->()) -> Connection` | `Connection` | Persistent; backward-iterated |
-| `Connection:Disconnect()` | `() -> ()` | — | Safe mid-fire; safe to call multiple times |
-| `Signal:Once(handler)` | `((...any)->()) -> Connection` | `Connection` | Auto-disconnects on first fire |
-| `Signal:Fire(...)` | `(...any) -> ()` | — | `task.spawn` per handler; backward iteration |
-| `Signal:Wait()` | `() -> ...any` | `...any` | Yields; no built-in timeout |
-| `Signal:Destroy()` | `() -> ()` | — | Clears all connections |
+| `new` | `() -> Signal` | `Signal` | creates empty handler list |
+| `Connect` | `((...any) -> ()) -> Connection` | `Connection` | persistent listener |
+| `Once` | `((...any) -> ()) -> Connection` | `Connection` | auto-disconnects before callback |
+| `Fire` | `(...any) -> ()` | `()` | snapshots listener array and spawns each handler |
+| `Wait` | `() -> ...any` | `...any` | waits for next fire only |
+| `Destroy` | `() -> ()` | `()` | clears current live listeners |
 
 ---
 
-## 🚀 Examples
+## 🚀 Real examples
 
-### Example 1: Entity-Changed Pub-Sub
-
-A health system fires a signal on change; UI and sound subscribe independently without coupling to each other.
+### Example 1: Managed subscription on an entity
 
 ```luau
-local Signal = require(path.to.Signal)
-local healthSignal = Signal.new()
-
--- UI system subscribes
-local uiConn = healthSignal:Connect(function(newHealth, maxHealth)
-    HealthBar.Size = UDim2.new(newHealth / maxHealth, 0, 1, 0)
-end)
-
--- Sound system subscribes independently
-local soundConn = healthSignal:Connect(function(newHealth, _maxHealth)
-    if newHealth <= 20 then
-        LowHealthSound:Play()
+local conn = self.StateUpdated:Connect(function(changes)
+    if changes.Health then
+        updateHealthBar(changes.Health)
     end
 end)
-
--- Publisher fires when health changes
-healthSignal:Fire(35, 100)
-
--- Cleanup (or pass to entity:Manage() for automatic cleanup)
-uiConn:Disconnect()
-soundConn:Disconnect()
-healthSignal:Destroy()
+self:Manage(conn)
 ```
 
----
-
-### Example 2: Request/Response with `Wait`
-
-A data loader fires a signal once assets are ready; callers yield until they arrive.
+### Example 2: One-shot initialization gate
 
 ```luau
-local dataReadySignal = Signal.new()
-local loadedData = nil
+self:Manage(self.Destroyed:Once(function()
+    print(self.Name, "destroyed exactly once")
+end))
+```
 
--- Loader fires the signal when done
-task.spawn(function()
-    task.wait(2) -- simulate async load
-    loadedData = { Level = 5, XP = 1200 }
-    dataReadySignal:Fire(loadedData)
-end)
+### Example 3: Wait with an explicit timeout wrapper
 
--- Consumer yields with a 10-second timeout guard
-local function awaitData(timeoutSeconds: number)
-    local received = false
-    local data = nil
-    dataReadySignal:Once(function(d)
-        received = true
-        data = d
+```luau
+local function waitWithTimeout(signal, timeoutSeconds)
+    local done = false
+    local payload = nil
+    signal:Once(function(...)
+        done = true
+        payload = table.pack(...)
     end)
+
     local deadline = os.clock() + timeoutSeconds
-    while not received and os.clock() < deadline do
+    while not done and os.clock() < deadline do
         task.wait()
     end
-    if not received then
-        warn("awaitData: timed out after", timeoutSeconds, "seconds")
-    end
-    return data
-end
 
-local result = awaitData(10)
-if result then
-    print("Player level:", result.Level)
+    return done, payload
 end
 ```
 
 ---
 
-### Example 3: `Once` for One-Shot Initialization
+## ⚠️ Edge cases and pitfalls
 
-Run setup logic exactly once when an entity first becomes ready, then let the connection self-clean.
+1. **`Wait()` can leak suspended threads.** Always wrap it when the signal may never fire.
 
-```luau
--- Inside a BaseEntity subclass:
-function MyEntity:OnInitialized()
-    -- Only react the first time IsReady flips to true
-    self:Manage(self.StateUpdated:Once(function(changes)
-        if changes.IsReady then
-            print(self.Name, "is ready — running one-shot setup")
-            self:SetContext("SetupCompleted", true)
-            self:Log({ Level = "INFO", Message = "One-shot setup done" })
-        end
-    end))
-end
-```
+2. **Handlers do not run inline.** `task.spawn(...)` means you cannot rely on synchronous ordering between listeners.
 
-> [!TIP]
-> Wrapping the `Once` return value with `self:Manage()` is safe — if the entity is destroyed before the signal fires, `Destroy` will disconnect the `Once` connection cleanly.
+3. **Recursive self-fire is still possible.** Snapshotting protects iteration, not logic.
+
+4. **`Destroy()` clears only currently registered listeners.** A fire already in progress may still finish spawning callbacks captured in its snapshot.
 
 ---
 
-## ✅ Best Use Cases
-- **Decoupled event broadcasting**: Multiple independent systems react to a single event without direct imports.
-- **Entity lifecycle hooks**: Responding to `StateUpdated` and `Destroyed` for replication, UI, and audio.
-- **One-shot initialization gates**: `Once` to run setup exactly once when a condition first occurs.
-- **Managed connections**: Passing connections to `entity:Manage()` or `fsm:Manage()` for automatic cleanup.
+## 🔗 See also
 
-## 💡 Suggested Use Cases
-- **UI data binding**: Refreshing display components when entity data changes.
-- **Achievement tracking**: Subscribing to game events without coupling the achievement module into every system.
-- **Cross-system coordination**: Loosely coupling audio, VFX, and UI to the same event source.
-- **Completion callbacks**: Waiting for a state machine to finish via `fsm.Completed:Wait()`.
-
-## ❌ Poor Use Cases / Anti-Patterns
-- **Heavy synchronous work inside handlers**: Handlers run via `task.spawn` concurrently — long-running operations pile up and can exhaust memory or cause throttling. Offload heavy work to a queue instead.
-- **Firing every frame without throttling**: Calling `Fire` in `RunService.Heartbeat` per-entity is expensive. Use direct property reads or the rate-limited `StateUpdated` mechanism instead.
-- **`Wait()` without a timeout guard**: A signal that never fires leaves the coroutine suspended indefinitely, producing invisible thread and memory leaks.
-- **Never disconnecting a `Connect`**: If the object that owns the handler is destroyed without disconnecting, the handler stays in the signal's list, keeps upvalues alive, and will continue to fire — a memory leak with potential use-after-destroy bugs.
-
----
-
-## ⚠️ Common Pitfalls
-
-1. **Forgotten Disconnect = memory leak.** Every `Connect` keeps the handler function and all its captured upvalues alive as long as the signal lives. If the signal outlives the object that was connected, wrap connections in `entity:Manage()` or disconnect explicitly in `OnCleanup`.
-
-2. **`Wait()` blocking indefinitely.** `Signal:Wait()` has no built-in timeout. If the code path that fires the signal errors or never runs, the caller thread hangs silently. Always guard with a deadline loop or `task.delay` fallback (see Example 2 above).
-
-3. **`Fire` from inside a `Connect` handler = recursion.** Calling `mySignal:Fire(...)` inside a handler for `mySignal` spawns a new round of handler invocations before the current round completes. The backward iteration guard only prevents index corruption from disconnects — it does not prevent recursive firing. Keep handlers free of code that re-fires the same signal.
-
-4. **Relying on handler execution order.** `Fire` iterates backward and each handler runs in a separate `task.spawn` thread. There is no synchronous ordering guarantee between handlers. Logic that depends on handler A completing before handler B is fragile and will break under concurrency.
-
-5. **Using `Once` as a repeating latch.** `Once` cannot be "re-armed" after it fires. If you need to listen for the next occurrence again, you must call `Once` (or `Connect`) again after the first fires.
-
----
-
-## 🔗 See Also
-- [API-BaseEntity](API-BaseEntity) — `StateUpdated` and `Destroyed` signals; `Manage` for auto-cleanup of connections
-- [API-BaseStateMachine](API-BaseStateMachine) — `Completed`, `Failed`, `Cancelled`, `StateChanged` signals
-- [Best-Practices](Best-Practices) — managed connections, avoiding Heartbeat leaks
+- [API-Types](API-Types)
+- [API-BaseEntity](API-BaseEntity)
+- [API-BaseStateMachine](API-BaseStateMachine)

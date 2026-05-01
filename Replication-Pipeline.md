@@ -1,257 +1,494 @@
 # Replication Pipeline
 
-End-to-end walkthrough of how a server-side `UpdateEntity()` commit propagates to every connected client's mirror entity.
+End-to-end audit of how RBXStateMachine moves entity intent and state between client and server.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: This page reflects the replication wiring in `FSM/Orchestrator/Core/Factory/init.luau` (lines 390–499), the client-side handler in `FSM/Orchestrator/init.luau` (lines 462–584), and the schema contract in `FSM/Orchestrator/Core/Factory/BaseEntity.luau`.
+> **Audit scope (2026-05):** This page was verified against:
+> - `FSM/Orchestrator/init.luau`
+> - `FSM/Orchestrator/Core/Factory/init.luau`
+> - `FSM/Orchestrator/Core/Factory/BaseEntity.luau`
+> - `FSM/Orchestrator/Core/NetworkManager.luau`
+> - `FSM/Orchestrator/Core/Settings.luau`
+>
+> There are **three distinct network paths** in the audited source:
+> 1. **Client → Server commands** via `EntityCommandEvent:FireServer(...)`
+> 2. **Server → Client lifecycle commands** via `EntityCommandEvent:FireAllClients(...)`
+> 3. **Server → Client state deltas** via `EntityUpdateEvent:FireAllClients(...)`
+>
+> Snapshot sync is a fourth bootstrap path using `OrchestratorFunction:InvokeServer(...)` with request name `"RequestEntitySnapshot"`.
 
 ---
 
 ## 🎯 Overview
 
-Every `BaseEntity` carries a schema — a field-by-field definition of what the entity stores. Fields marked `Replicate = true` in that schema are the only fields that ever cross the network. When the server commits a change via `UpdateEntity()`, the framework automatically:
+RBXStateMachine is **server authoritative**.
 
-1. Increments the entity's internal `Version` counter.
-2. Filters the changed set to `Replicate = true` fields only.
-3. Appends the version stamp (`_v`) to the payload.
-4. Broadcasts the delta to all clients via `EntityUpdateEvent:FireAllClients`.
+Clients do **not** directly replicate entity state upstream. Instead, they send **commands** to the server. The server mutates the authoritative entity, calls `UpdateEntity()`, and the framework broadcasts a filtered delta back out to clients.
 
-On the client, the incoming delta is validated against the entity's local schema copy, applied to `_privateProperties.Data`, and forwarded to `ApplyChanges` so the entity can update its visual representation (Part colors, BillboardGui text, etc.).
+### The high-level rules
 
-Because only deltas travel over the wire — not full entity snapshots — bandwidth scales with the *number of changed fields per commit*, not with the entity's total schema size.
+- Only schema fields with `Replicate = true` are sent to clients.
+- Every committed entity update gets a runtime version stamp `_v`.
+- Clients reject stale or duplicate packets where `_v <= currentVersion`.
+- Late-join clients pull a snapshot first, then replay buffered deltas.
+- Entity creation/pooling/destruction is replicated on `EntityCommandEvent`, not `EntityUpdateEvent`.
 
 ---
 
-## 📚 Concepts / Patterns
+## 🛣️ Replication Channels
 
-### Pattern 1: The `Replicate` Flag
+| Direction | Transport | Entry point | Payload |
+| :--- | :--- | :--- | :--- |
+| Client → Server | `EntityCommandEvent` | `Orchestrator.ServerCommandEntity(...)` | `(entityId, command, ...args)` |
+| Server → Client | `EntityUpdateEvent` | `NetworkManager.BroadcastEntityUpdate(...)` | `(entityId, changes)` |
+| Server → Client | `EntityCommandEvent` | `NetworkManager.BroadcastEntityCommand(...)` | lifecycle + custom commands |
+| Client → Server (sync request) | `OrchestratorFunction` | `NetworkManager.ServerRequest(...)` | `("AppRequestSync", requestName, ...args)` |
+| Client → Server (async request) | `OrchestratorEvent` | `NetworkManager.ServerRequestAsync(...)` | `("AppRequestAsync", requestName, ...args)` |
 
-Each schema field is declared as a `PropertyDef` table inside `DefineSchema`. Setting `Replicate = true` opts that field into the pipeline.
+---
+
+## 🔧 Key Signatures
+
+```luau
+Orchestrator.ServerCommandEntity(entityId: string, command: string, ...: any) -> ()
+Orchestrator.RegisterEntityCommandCallback(entityId: string, command: string, handler: (Player, ...any) -> ()) -> boolean
+
+BaseEntity:UpdateEntity(lockingCallerId: string?) -> boolean
+NetworkManager.BroadcastEntityUpdate(entityId: string, changes: { [string]: any }) -> ()
+NetworkManager.BroadcastEntityCommand(entityId: string, command: string, ...: any) -> ()
+
+NetworkManager.ServerRequest(requestName: string, ...: any) -> any
+```
+
+---
+
+## 📦 Wire Formats
+
+### 1. Entity delta (`EntityUpdateEvent`)
 
 ```lua
--- Inside an entity class (server or shared module)
-function DoorEntity:Initialize()
-    self:DefineSchema({
-        IsOpen    = { Type = "boolean", Default = false, Replicate = true  },
-        LastActor = { Type = "string",  Default = "",    Replicate = true  },
-        _DebugTag = { Type = "string",  Default = "",    Replicate = false }, -- server-only
-    })
-end
+(entityId: string, changes: {
+    [fieldName]: any,
+    _v: number,
+})
 ```
 
-> [!NOTE]
-> Fields without `Replicate = true` are invisible to clients. Use this to keep server-only bookkeeping fields (debug tags, persistence keys, internal counters) off the wire entirely.
+- `changes` contains only fields that changed in that commit **and** have `Replicate = true`.
+- `_v` is the authoritative entity version after the commit.
 
----
-
-### Pattern 2: Server Commit Flow
-
-```
-entity.IsOpen = true
-entity.LastActor = player.Name
-entity:UpdateEntity()
-```
-
-Internally `UpdateEntity()`:
-
-1. **Validates** — entity must not be destroyed, must not be locked by another caller, must have pending changes, and must have an `ApplyChanges` override.
-2. **Increments version** — `_privateProperties.Version += 1`.
-3. **Stamps changes** — appends `changes._v = Version` to the pending changes table.
-4. **Fires `StateUpdated`** — the signal carries `(changes, changedKeys)`.
-5. **Calls `ApplyChanges(changes)`** — your entity receives the changes table (with `_v` stripped) to perform any local server-side side effects (logging, physics updates).
-
-The `Factory` has connected its own listener to `StateUpdated` during `CreateEntity`. That listener:
-
-1. Walks every key in `changes`, skipping `_v`.
-2. For each key, checks `Schema[key].Replicate`. Non-replicated keys are dropped.
-3. If `Definition.Replication.Enabled == false`, the entire entity is skipped.
-4. If `Definition.Replication.RateLimit` is set (updates per second), rate-limited fields go into a `Pending` buffer that flushes on its own loop; non-rate-limited fields go into `processNow`.
-5. Appends `_v = entity.Version` to the broadcast packet.
-6. Calls `NetworkManager.BroadcastEntityUpdate(entityId, packet)` → `EntityUpdateEvent:FireAllClients(entityId, packet)`.
-
-```
-UpdateEntity()
-  └─ _privateProperties.Version += 1
-  └─ StateUpdated:Fire(changes)
-       └─ Factory listener
-            └─ filter: Replicate=true keys only
-            └─ attach _v
-            └─ BroadcastEntityUpdate(entityId, { IsOpen=true, LastActor="Alice", _v=7 })
-```
-
----
-
-### Pattern 3: Wire Format
-
-The packet sent via `EntityUpdateEvent` is a flat table:
-
-```
-{ [fieldName]: value, ..., _v: number }
-```
-
-| Key | Type | Description |
-| :--- | :--- | :--- |
-| `fieldName` (1…N) | `any` | Only fields with `Replicate = true` that changed in this commit |
-| `_v` | `number` | Version stamp of this commit on the server entity |
-
-Example packet for the door entity above:
+Example:
 
 ```lua
-{ IsOpen = true, LastActor = "Alice", _v = 7 }
+"Door_01", { IsOpen = true, LastActor = "Alice", _v = 7 }
 ```
 
-The `EntityId` is passed as the **first** positional argument to `FireAllClients`, **not** inside the table. Clients receive `(entityId: string, changes: table)`.
-
----
-
-### Pattern 4: Client Receiver and `ApplyChanges`
-
-The Orchestrator's client-side initialization connects `EntityUpdateEvent.OnClientEvent`. For each incoming packet:
-
-1. **Entity lookup** — if the entity doesn't exist locally yet (late-join race), the packet is buffered in `_pendingUpdates[entityId]` (capped at 64 packets per entity) and replayed after the entity is created.
-2. **Version check** — `if newVersion <= currentVersion then return end`. Older or duplicate packets are discarded immediately.
-3. **Version gap warning** — if `newVersion - currentVersion > 1`, a `WARN` is logged: `"Entity X version gap: jumped from vN to vM"`. This signals lossy replication (packets dropped or arrive out of order).
-4. **Schema validation** — each key in the packet is checked against the local `Schema`:
-   - Unknown keys (not in schema) → `WARN` logged, field dropped.
-   - Type mismatch (e.g., sent `number`, schema says `boolean`) → `WARN` logged, field dropped. Exception: `Instance` subtypes are validated with `:IsA`.
-5. **Data write** — validated fields are written to `entity._privateProperties.Data[key]`.
-6. **`ApplyChanges` call** — `_v` is stripped from the changes table, then `entity:ApplyChanges(changes)` is called. Your client-side entity overrides this to update visuals.
+### 2. Entity lifecycle command (`EntityCommandEvent`)
 
 ```lua
--- Client-side entity override
-function DoorEntity:ApplyChanges(changes)
-    if changes.IsOpen ~= nil then
-        self.Instance.Door.CFrame = changes.IsOpen
-            and OPEN_CFRAME
-            or CLOSED_CFRAME
-    end
-end
+(entityId: string, action: string, data: any?)
 ```
 
-> [!IMPORTANT]
-> `ApplyChanges` on the **client** is where all visual and physical side effects must live. Do not call `UpdateEntity()` inside `ApplyChanges` — it creates an infinite loop.
+Built-in lifecycle actions used by `Orchestrator.init.luau`:
 
----
+- `"OnEntityCreated"`
+- `"OnEntityPooled"`
+- `"OnEntityDestroyed"`
 
-### Pattern 5: Out-of-Order Rejection
-
-Roblox `RemoteEvent` does **not** guarantee delivery order across separate `FireAllClients` calls. The version stamp is the guard:
-
-- Each client tracks `entity.Version` (the last successfully applied version).
-- Any packet with `_v <= entity.Version` is discarded.
-- Packets with a gap (`_v > entity.Version + 1`) are applied but trigger a `WARN`.
-
-This means replication is **eventually consistent** under packet loss, and **monotone** — state never regresses to an older version. If two commits happen in rapid succession, the client may miss the intermediate state and jump directly to the latest.
-
----
-
-### Pattern 6: Sanitization Depth Limit
-
-Before any payload leaves the server, tables are sanitized recursively. The maximum nesting depth is:
-
-```
-Settings.Orchestrator.MaxSanitizationDepth = 8   -- FSM/Orchestrator/Core/Settings.luau
-```
-
-Tables nested deeper than 8 levels are silently truncated. Keep replicated schema fields **primitive** (booleans, numbers, strings, `Vector3`, `CFrame`) or shallow tables. Deeply nested structures will arrive corrupted on the client with no error.
-
----
-
-### Pattern 7: Rate-Limited Replication
-
-If an entity's `Definition.Replication.RateLimit` is set (e.g., `10` = 10 updates per second), changed fields are batched into a `Pending` buffer and flushed at most `RateLimit` times per second instead of immediately. This prevents high-frequency state machines (e.g., an NPC moving every frame) from flooding the network.
-
-Fields with no rate limit are sent immediately in `processNow`. Fields subject to a rate limit go into `processLater`. Both paths include the `_v` stamp.
-
----
-
-### Pattern 8: Late-Joiner Snapshot Pulling
-
-When a new client connects, `SyncEntitiesFromServer()` fires a `ServerRequest("RequestEntitySnapshot")`. The server handler (`RegisterCallbacks` in `init.luau`) iterates all live entities, extracts only `Replicate = true` fields, and returns a snapshot array:
+`OnEntityCreated` data shape:
 
 ```lua
 {
-  { Id = "Door_01", ClassName = "DoorEntity", Instance = <Model>, Data = { IsOpen = false, _v = 3 }, Version = 3 },
-  -- ...
+    EntityId = "Door_01",
+    EntityClassName = "DoorEntity",
+    InitialData = { IsOpen = false, _v = 3 },
 }
 ```
 
-The client uses this snapshot to create mirror entities via `Factory.CreateEntity` with `InitialData`. Because entities may have accumulated `_pendingUpdates` while the snapshot was in-flight, those buffered packets are drained and replayed after the entity is created.
+### 3. Snapshot item (`RequestEntitySnapshot` response)
 
----
-
-## ✅ Best Practices
-
-- **Only replicate what the client renders or needs for UI.** Every `Replicate = true` field adds to every broadcast. Server-only bookkeeping fields (`_PersistenceKey`, `_DebugTag`, internal counters) must have `Replicate = false` or be omitted from the schema entirely.
-- **Keep schema fields primitive.** Use `boolean`, `number`, `string`, `Vector3`, `CFrame` — types that serialize cheaply. Avoid `Instance` references in replicated fields; send the `Instance.Name` or a stable ID instead, and resolve the reference client-side.
-- **Batch via a single `UpdateEntity()` per logical tick.** Every call to `UpdateEntity()` triggers a separate broadcast. If you update five fields, do it in one transaction: assign all five, then call `UpdateEntity()` once. See [Best-Practices](Best-Practices) for the batch commit pattern.
-- **Use `RateLimit` for high-frequency entities.** NPC positions, health bars, and counters that change every frame should carry a `RateLimit` on their entity's `Definition.Replication` so clients receive at most N packets per second.
-- **Override `ApplyChanges` on the client.** An entity without an `ApplyChanges` override is immutable — `UpdateEntity()` will fail. Every entity that replicates state must implement `ApplyChanges` to consume the delta on both server and client.
-- **Check the `Version` property, not field equality, to detect stale data.** The version stamp is the canonical ordering signal; field values may be equal across versions if multiple commits carry the same value.
-
----
-
-## ❌ Anti-Patterns
-
-- **Replicating large blob fields** (e.g., a `CFrame` matrix per bone, a full serialized inventory table, a map of player data) because each packet has Roblox's per-remote size ceiling (~900 KB) and the sanitization depth cap of 8. Send identifiers and let the client reconstruct.
-- **Per-property commits** — calling `UpdateEntity()` once per field change (e.g., inside a loop) because each call produces a separate `FireAllClients` packet. Assign all fields first, then commit once.
-- **Mass schema replication** — marking every field `Replicate = true` "just in case" inflates every broadcast. Audit your schema; default new fields to `Replicate = false` and only opt in when the client genuinely uses the value.
-- **Replicating non-essential debug fields** — fields like `_LastStateChange`, `_DebugReason`, or `_InternalCounter` have no client rendering purpose. Keeping them unreplicated saves bandwidth on every entity update for the lifetime of the game session.
-- **Calling `UpdateEntity()` inside `ApplyChanges`** — this creates an infinite loop: commit → `ApplyChanges` → commit → … . Apply visual changes only; do not mutate entity state from within `ApplyChanges`.
-- **Sending `Instance` references as replicated field values** — `Instance` objects do not serialize cleanly across the boundary in all cases. Prefer a string identifier and resolve the `Instance` client-side by name or from the entity's `Context.Instance`.
-
----
-
-## 🚨 Common Mistakes
-
-1. **Version gap warnings in production** — seeing `"Entity X version gap: jumped from v3 to v5"` in the log means a packet was dropped or arrived out of order. This is usually caused by high-frequency updates without a `RateLimit`. Add `Definition.Replication.RateLimit = 20` (or similar) to throttle the entity.
-
-2. **`ApplyChanges` not called on client** — if the entity was created on the server with `Replicate = true` fields but the client-side class doesn't override `ApplyChanges`, `UpdateEntity()` will fail server-side (entity is treated as immutable). Ensure client and server share the same entity class module.
-
-3. **Buffered updates never drained** — if the client receives `EntityUpdateEvent` for an entity that never gets created (because the entity class isn't registered or `SyncEntitiesFromServer` fails), the `_pendingUpdates` buffer fills to 64 packets and then oldest entries are dropped. Check that all entity classes compile correctly on the client.
-
-4. **Snapshot race condition** — `SyncEntitiesFromServer()` calls `ServerRequest("RequestEntitySnapshot")`, which blocks the calling thread until the server responds. If the server is still initializing when the client connects, the snapshot may be empty. Guard with a retry or ensure server initialization completes before `Players.PlayerAdded` fires.
-
-5. **Mutating `_privateProperties.Data` directly on the client** — the client's entity data is a mirror. Writing to it directly (bypassing the replication pipeline) creates a divergence that will be overwritten by the next incoming packet. Always treat client entity data as read-only; use `ServerCommandEntity` to request server-side mutations.
-
-6. **Assuming `ApplyChanges` receives all fields** — `ApplyChanges` only receives the *delta* (the keys that changed in this commit), not the full entity state. If you need the full state, read from `self` via the entity proxy (e.g., `self.IsOpen`) rather than from the `changes` table.
-
----
-
-## 🗺️ Full Round-Trip Diagram
-
+```lua
+{
+    Id = "Door_01",
+    ClassName = "DoorEntity",
+    Instance = <Instance?>,
+    Data = { IsOpen = false, _v = 3 },
+    Version = 3,
+}
 ```
-SERVER                                          CLIENT(S)
-──────                                          ─────────
-entity.HP = 42
-entity:UpdateEntity()
-  └─ Version: 4 → 5
-  └─ StateUpdated:Fire({ HP=42, _v=5 })
-       └─ Factory listener
-            └─ Schema check: HP.Replicate = true ✓
-            └─ processNow = { HP=42, _v=5 }
-            └─ BroadcastEntityUpdate("NPC_01", { HP=42, _v=5 })
-                 └─ EntityUpdateEvent:FireAllClients("NPC_01", { HP=42, _v=5 })
-                                                          │
-                                          EntityUpdateEvent.OnClientEvent
-                                            entityId = "NPC_01"
-                                            changes  = { HP=42, _v=5 }
-                                            │
-                                            ├─ entity found? yes
-                                            ├─ newVersion (5) > currentVersion (4)? yes
-                                            ├─ gap > 1? no
-                                            ├─ schema["HP"] exists? yes, Type="number" ✓
-                                            ├─ entity._privateProperties.Data["HP"] = 42
-                                            ├─ strip _v → visualChanges = { HP=42 }
-                                            └─ entity:ApplyChanges({ HP=42 })
-                                                 └─ HealthBar:SetValue(42)
+
+---
+
+## 🔁 Main Round Trip (Client Intent → Server Commit → All Clients)
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant NM as NetworkManager
+    participant S as Server handler
+    participant E as Server entity
+    participant F as Factory replication listener
+    participant All as All clients
+
+    C->>NM: ServerCommandEntity("Door_01", "Open")
+    NM->>S: EntityCommandEvent:FireServer("Door_01", "Open")
+    S->>S: Registered command callback runs
+    S->>E: mutate fields
+    S->>E: UpdateEntity()
+    E->>E: Version += 1; changes._v = Version
+    E->>F: StateUpdated:Fire(changes, changedKeys)
+    F->>F: keep only Replicate=true keys
+    F->>NM: BroadcastEntityUpdate("Door_01", packet)
+    NM->>All: EntityUpdateEvent:FireAllClients("Door_01", packet)
+    All->>All: reject stale versions, validate schema/types
+    All->>All: write Data
+    All->>All: ApplyChanges(visualChanges)
+```
+
+---
+
+## ⬆️ Client → Server Path
+
+### `Orchestrator.ServerCommandEntity(entityId, command, ...)`
+
+On the client, this is the standard way to ask the server to mutate an entity.
+
+```lua
+Orchestrator.ServerCommandEntity("Door_01", "Open")
+```
+
+Internally it calls:
+
+```lua
+NetworkManager.EntityCommandEvent:FireServer(entityId, command, ...)
+```
+
+### Server-side dispatch
+
+`NetworkManager._RegisterServerListeners()` listens for `EntityCommandEvent.OnServerEvent` and routes the call to a registered handler table:
+
+```lua
+handlers = NetworkManager.EntityCommandCallbacks[entityId]
+handlers[command](player, ...)
+```
+
+You register those handlers with:
+
+```lua
+Orchestrator.RegisterEntityCommandCallback(entityId, command, handler)
+```
+
+### Important constraint
+
+This path only sends **intent**. It does not mutate replicated state by itself. Your server callback must:
+
+1. find the entity,
+2. mutate schema fields,
+3. call `entity:UpdateEntity()`,
+4. let the server→client delta path do the rest.
+
+---
+
+## ⬇️ Server → Client Delta Path (`EntityUpdateEvent`)
+
+### Step 1: server entity commits
+
+`BaseEntity:UpdateEntity()`:
+
+1. validates entity state,
+2. copies pending writes into committed `Data`,
+3. increments `Version`,
+4. appends `_v` to the outgoing `changes` table,
+5. records `_versionHistory`,
+6. fires `StateUpdated(changes, changedKeys)`.
+
+### Step 2: factory listener filters replicated fields
+
+When `Factory.CreateEntity(...)` wires the entity lifecycle, it attaches a `StateUpdated` listener on the server.
+
+That listener:
+
+- aborts if the entity is invalid or the lifecycle token no longer matches,
+- aborts if `Definition.Replication.Enabled == false`,
+- iterates `changes`, skipping `_v`,
+- keeps only schema fields where `def.Replicate` is truthy,
+- either sends immediately or stores in a rate-limited pending buffer,
+- appends `_v = entity.Version` right before broadcast.
+
+### Step 3: broadcast to all clients
+
+Immediate path:
+
+```lua
+processNow._v = entity.Version
+Utility.NetworkManager.BroadcastEntityUpdate(getLiveEntityId(entity), processNow)
+```
+
+Rate-limited path:
+
+```lua
+packet._v = entity.Version
+Utility.NetworkManager.BroadcastEntityUpdate(getLiveEntityId(entity), packet)
+```
+
+---
+
+## ⏱️ Rate-Limited Delta Updates
+
+If `entity.Definition.Replication.RateLimit` is greater than `0`, replicated changes are coalesced.
+
+### How it works
+
+- changed replicated fields go into `ReplicationState.Pending`,
+- a background loop wakes at `1 / 60` seconds,
+- once enough time has elapsed (`1 / RateLimit`), it flushes the current pending packet,
+- the packet gets the **current** entity version at flush time.
+
+### Consequences
+
+- intermediate versions can be skipped on clients,
+- clients still converge to latest state because `_v` is monotonic,
+- this is good for noisy entities (movement, counters, rapidly changing AI state).
+
+> [!NOTE]
+> Rate limiting is applied per entity listener, not globally across all entities.
+
+---
+
+## 🧊 Snapshot Sync for Late Joiners
+
+When the client initializes, `SyncEntitiesFromServer()` runs:
+
+```lua
+local snapshot = Core.NetworkManager.ServerRequest("RequestEntitySnapshot")
+```
+
+### Server snapshot builder
+
+`RegisterCallbacks()` on the server registers `"RequestEntitySnapshot"` and returns one record per live entity.
+
+For each entity it:
+
+- looks at `pp.Schema`,
+- copies only `Replicate = true` fields from `pp.Data`,
+- stamps `_v = pp.Version`,
+- returns `Id`, `ClassName`, `Instance`, `Data`, `Version`.
+
+### Client snapshot apply
+
+For each snapshot record the client:
+
+1. resolves the entity class,
+2. calls `Factory.CreateEntity({ EntityClass, EntityId, Context = { Instance = data.Instance }, InitialData = data.Data })`,
+3. lets `BaseEntity.Subclass.new(...)` pre-populate `pp.Data` and `pp.Version` from `InitialData` before `GetContext()` runs,
+4. drains any buffered deltas for that entity.
+
+---
+
+## 🧺 Buffered Delta Replay (`_pendingUpdates`)
+
+If a delta arrives before the entity exists locally, the client buffers it.
+
+### Limits
+
+- max **256** entity ids in the pending table,
+- max **64** queued packets per entity,
+- oldest packets are dropped when a per-entity queue exceeds `64`.
+
+### Replay rules
+
+When the entity is finally created (via snapshot or `OnEntityCreated`):
+
+1. queued packets are sorted by `_v`,
+2. each packet is applied only if `_v > currentVersion`,
+3. schema/type validation runs before writing fields,
+4. `_v` is stripped before `ApplyChanges(...)`.
+
+This is the bridge between “snapshot state” and “live stream of deltas”.
+
+---
+
+## 🏷️ Entity Lifecycle Replication (`EntityCommandEvent`)
+
+Lifecycle replication does **not** use `EntityUpdateEvent`.
+
+### `OnEntityCreated`
+
+Sent by `Factory.CreateEntity(...)` on the server with replicated `InitialData`.
+
+Client behavior:
+
+- create local mirror entity,
+- seed `InitialData`,
+- replay buffered deltas if present.
+
+### `OnEntityPooled`
+
+Sent by `Orchestrator.PoolEntity(...)` on the server.
+
+Client behavior:
+
+- calls `Orchestrator.PoolEntity(entityId)` locally,
+- local call does **not** rebroadcast because server broadcast is gated by `RunService:IsServer()`.
+
+### `OnEntityDestroyed`
+
+Sent by the destroy listener wired in `Factory.CreateEntity(...)`.
+
+Client behavior:
+
+- calls `Orchestrator.DeleteEntity(entityId)` locally.
+
+---
+
+## 🔁 StateChanged Replication for State Machines
+
+`Factory.CreateStateMachine(...)` wires this on the server when `ServiceManager.Enabled` is true:
+
+```lua
+newSM.StateChanged:Connect(function(newState, oldState)
+    Utility.NetworkManager.BroadcastEntityCommand(
+        "SyncClient",
+        smId,
+        "ApplyStateMachineStateChanged",
+        newState
+    )
+end)
+```
+
+### What this means
+
+- state-machine transitions are **not** sent over `EntityUpdateEvent`,
+- they piggyback on `EntityCommandEvent`,
+- the namespace is `entityId = "SyncClient"`,
+- the “command” is the state-machine id (`smId`),
+- extra payload currently includes `"ApplyStateMachineStateChanged"` and `newState`.
+
+### Important audit note
+
+The built-in lifecycle handler in `Orchestrator.init.luau` only explicitly handles:
+
+- `OnEntityCreated`
+- `OnEntityPooled`
+- `OnEntityDestroyed`
+
+So this `StateChanged` broadcast is a **lower-level hook** for custom/client listeners registered through `NetworkManager.RegisterEntityCommand(...)` or ServiceManager-side consumers. It is not part of the entity-delta path.
+
+---
+
+## 🛡️ Client-Side Validation and Conflict Resolution
+
+When a client receives a delta packet for an existing entity, it applies these rules in order.
+
+### Version rules
+
+1. Read `newVersion = changes._v`.
+2. Compare with `currentVersion = entity._privateProperties.Version or 0`.
+3. If `newVersion <= currentVersion`, drop the packet.
+4. If `newVersion - currentVersion > 1`, log a version-gap warning.
+5. Otherwise set `entity._privateProperties.Version = newVersion`.
+
+### Schema/type rules
+
+For each field except `_v`:
+
+- unknown field → warn and drop,
+- type mismatch → warn and drop,
+- valid field → write `entity._privateProperties.Data[k] = v`.
+
+### Visual apply
+
+After data writes:
+
+```lua
+local visualChanges = table.clone(changes)
+visualChanges._v = nil
+entity:ApplyChanges(visualChanges)
+```
+
+### Resulting conflict policy
+
+- **Server wins**.
+- **Latest version wins**.
+- **Stale packets are ignored**.
+- **Gap packets are accepted but warned**.
+
+---
+
+## ⚠️ Important Edge Cases
+
+1. **Only replicated fields are broadcast.** Non-`Replicate` schema fields never reach clients.
+2. **No recursive payload sanitization happens on the actual entity-delta path.** `NetworkManager.sanitizeForReplication(...)` is used for debug/stat snapshots, not for `BroadcastEntityUpdate(...)` payload rewriting.
+3. **Snapshot data comes from committed `pp.Data`, not `Pending`.** If a server entity has staged but uncommitted writes, snapshot clients will not see them yet.
+4. **`ApplyChanges(...)` receives deltas, not full state.** Read from `self` if you need the committed full state.
+5. **Version gaps are expected under rate limiting or packet loss.** The client logs but still moves forward.
+6. **Missing client class = stranded buffered updates.** If a client cannot resolve the entity class, queued deltas remain buffered until dropped.
+
+---
+
+## 🚀 Real Code Examples
+
+### Example 1: Client asks server to open a door
+
+**Client**
+
+```lua
+Orchestrator.ServerCommandEntity("Door_01", "Open")
+```
+
+**Server**
+
+```lua
+Orchestrator.RegisterEntityCommandCallback("Door_01", "Open", function(player)
+    local door = Orchestrator.GetEntity("Door_01")
+    if not door then
+        return
+    end
+
+    door.IsOpen = true
+    door.LastActor = player.Name
+    door:UpdateEntity()
+end)
+```
+
+Because `IsOpen` and `LastActor` are marked `Replicate = true`, the resulting delta is broadcast automatically.
+
+### Example 2: A replicated entity definition
+
+```lua
+local DoorEntity = BaseEntity:Extend({
+    Definition = {
+        Name = "DoorEntity",
+        Mutable = true,
+        Replication = {
+            Enabled = true,
+            RateLimit = 0,
+        },
+        Schema = {
+            IsOpen = { Type = "boolean", Default = false, Replicate = true },
+            LastActor = { Type = "string", Default = "", Replicate = true },
+            ServerOnlyTag = { Type = "string", Default = "", Replicate = false },
+        },
+    },
+})
+```
+
+### Example 3: Client-side `ApplyChanges`
+
+```lua
+function DoorEntity:ApplyChanges(changes)
+    if changes.IsOpen ~= nil then
+        self.Context.Instance.PrimaryPart.CFrame = changes.IsOpen
+            and self.Context.OpenCFrame
+            or self.Context.ClosedCFrame
+    end
+end
 ```
 
 ---
 
 ## 🔗 See Also
 
-- [API-NetworkManager](API-NetworkManager) — the four remotes, RPC registration, and EventBus API reference
-- [API-BaseEntity](API-BaseEntity) — `UpdateEntity`, `ApplyChanges`, schema `PropertyDef`, `Replicate` flag
-- [API-Orchestrator](API-Orchestrator) — `CreateEntity`, `RegisterComponents`, client sync behavior
-- [Performance-Tuning](Performance-Tuning) — rate limiting, payload sizing, and scheduler budget
+- [Versioning](Versioning) — `_v`, `Version`, `_versionHistory`, stale-packet rejection
+- [Pooling Strategy](Pooling-Strategy) — lifecycle broadcasts for pooled entities
+- [API: EntityPersistence](API-EntityPersistence) — persistence auto-save after `StateUpdated`
+- [API: BaseEntity](API-BaseEntity) — `UpdateEntity`, `ApplyChanges`, schema flags

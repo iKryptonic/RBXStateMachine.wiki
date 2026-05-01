@@ -1,318 +1,95 @@
-# API Reference (Cheatsheet)
+# API Reference
 
-Quick-reference for every public method in RBXStateMachine. Click module names for full documentation.
+The API reference is the index for every `API-*.md` page in the RBXStateMachine wiki. Use it when you know the subsystem you need, but not yet which dedicated page to open.
 
----
-
-## 🛠️ [Orchestrator](API-Orchestrator)
-
-### Lifecycle
-| Method | Signature | Returns |
-| :--- | :--- | :--- |
-| `RegisterComponents` | `()` | `void` |
-| `CreateEntity` | `(params: { EntityClass, EntityId, Context?, Persistent?, PersistenceKey? })` | `Entity?` |
-| `CreateStateMachine` | `(params: { StateMachineClass, StateMachineId, Context? })` | `StateMachine?` |
-| `GetEntity` | `(id: string)` | `Entity?` |
-| `GetStateMachine` | `(id: string)` | `StateMachine?` |
-| `GetEntities` | `()` | `{ [string]: Entity }` |
-| `GetStateMachines` | `()` | `{ [string]: StateMachine }` |
-| `DeleteEntity` | `(id: string)` | `void` |
-| `DeleteAllEntities` | `()` | `void` |
-| `CancelStateMachine` | `(id: string)` | `boolean` |
-| `CancelAll` | `()` | `void` |
-| `RetryStateMachine` | `(id: string)` | `void` |
-
-### Networking (Client-Server)
-| Method | Signature | Layer |
-| :--- | :--- | :--- |
-| `RegisterEntityCommandCallback` | `(entityId, command, handler)` | Shared |
-| `RegisterServerRequestCallback` | `(requestName, handler, aSync?)` | Server |
-| `ServerCommandEntity` | `(entityId, command, ...)` | Client |
-| `ServerRequest` | `(requestName, ...)` → `any?` | Client |
-| `ServerRequestAsync` | `(requestName, ...)` | Client |
-| `BroadcastEntityCommand` | `(requestType, entityId, ...)` | Server |
-
-### Client
-| Method | Signature | Notes |
-| :--- | :--- | :--- |
-| `AttachServiceManager` | `()` | Client-only; attaches dev ServiceManager UI |
-
-### Pooling
-| Method | Signature | Returns |
-| :--- | :--- | :--- |
-| `PoolEntity` | `(id: string)` | `boolean` |
-
-### Event Bus
-| Method | Signature | Returns |
-| :--- | :--- | :--- |
-| `RegisterEventBus` | `(name: string)` | `Signal` |
-| `GetEventBus` | `(name: string)` | `Signal?` |
-| `FireEventBus` | `(name: string, ...any)` | `void` |
-| `AwaitEventBus` | `(name: string, timeout?: number)` | `Signal?` |
-| `UnregisterEventBus` | `(name: string)` | `void` |
-
----
-
-## 🧠 [BaseStateMachine](API-BaseStateMachine)
-
-### Core
-| Method | Signature | Notes |
-| :--- | :--- | :--- |
-| `Extend` | `(definition: table)` | Factory: creates new FSM class |
-| `RegisterStates` | `()` | **Must override** |
-| `Start` | `(params: { State, Args? })` | Begins the FSM |
-| `ChangeState` | `(params: { Name, Args? })` | Or `fsm.State = "X"` |
-| `AddState` | `(name, state, validOutcomes?)` | Register a state |
-| `AddSubMachine` | `(name, class, config)` | Hierarchical FSM |
-
-### Completion
-| Method | Signature | Notes |
-| :--- | :--- | :--- |
-| `Finish` | `()` | Fires `Completed` signal |
-| `Fail` | `(reason: string)` | Fires `Failed` signal |
-| `Cancel` | `()` | Fires `Cancelled` signal |
-
-### Cleanup & Properties
-| Property/Method | Type | Notes |
-| :--- | :--- | :--- |
-| `WaitSpan` | `number` | Delay next transition (consumed on use) |
-| `State` | `string?` | Current state name |
-| `IsActive` | `boolean` | Whether the FSM is running |
-| `StateDuration` | `number` | Time in current state |
-| `TotalDuration` | `number` | Time since Start() |
-| `TransitionCount` | `number` | Total state changes |
-| `Priority` | `number` | Execution priority (1=every frame, 2=every 2 frames, etc.) |
-| `Manage` | `(object: Disposable)` → `Disposable` | Auto-cleanup on Destroy |
-| `OnCleanup` | `()` | Override for custom teardown |
-| `Destroy` | `()` | Full teardown |
-
-### Static (Manual Stepping)
-| Method | Signature | Notes |
-| :--- | :--- | :--- |
-| `DisableInternalLoop` | `()` | Stop the built-in `Heartbeat` loop |
-| `EnableInternalLoop` | `()` | Re-enable the built-in `Heartbeat` loop |
-| `Step` | `(dt: number)` | Manually advance all active FSMs by `dt` seconds |
-
-### Signals
-| Signal | Fires When |
-| :--- | :--- |
-| `Completed` | `Finish()` is called |
-| `Failed` | `Fail()` is called |
-| `Cancelled` | `Cancel()` is called |
-| `StateChanged` | Any state transition |
-
----
-
-## 🛡️ [BaseEntity](API-BaseEntity)
-
-### Core
-| Method | Signature | Returns |
-| :--- | :--- | :--- |
-| `UpdateEntity` | `(lockingCallerId?: string)` | `boolean` |
-| `AcquireLock` | `(callerId: string)` | `boolean` |
-| `ReleaseLock` | `(callerId: string)` | `boolean` |
-| `SetContext` | `(key: any, value: any)` | `void` |
-| `DefineSchema` | `(schema: { [string]: PropertyDef })` | `void` |
-| `GetValidProperties` | `()` | `{ [string]: PropertyDef }` |
-| `Serialize` | `()` | `{ [string]: any }` |
-| `Deserialize` | `(data: { [string]: any })` | `void` |
-
-### Properties
-| Property | Type | Notes |
-| :--- | :--- | :--- |
-| `Name` | `string` | Entity display name |
-| `ClassName` | `string` | Class definition name |
-| `Instance` | `Instance` | Underlying Roblox Instance |
-| `IsValid` | `boolean` | Whether entity is active |
-| `OwnerId` | `string?` | Owner metadata |
-| `Version` | `number` | Commit version counter |
-
-### Lifecycle
-| Method | Signature | Notes |
-| :--- | :--- | :--- |
-| `Manage` | `(object: Disposable)` → `Disposable` | Auto-cleanup on Destroy |
-| `OnCleanup` | `()` | Override for custom teardown |
-| `ApplyChanges` | `(changes: { [string]: any })` | **Override required** for mutability |
-| `Destroy` | `()` | Full teardown |
-
-### Signals
-| Signal | Fires When |
-| :--- | :--- |
-| `StateUpdated` | `UpdateEntity()` commits |
-| `Destroyed` | Entity is destroyed |
-
----
-
-## ⚡ [Scheduler](API-Scheduler)
-
-| Method | Signature | Returns |
-| :--- | :--- | :--- |
-| `Initialize` | `(settings?: table)` | `Scheduler` |
-| `Start` | `()` | `void` |
-| `Schedule` | `(params: ScheduleTaskParams)` | `Task?` |
-| `Deschedule` | `(name: string)` | `void` |
-| `ExecuteTask` | `(taskOrName: string \| Task)` | `void` |
-| `GetTask` | `(name: string)` | `Task?` |
-| `GetTaskCount` | `()` | `number` |
-| `ResetTask` | `(name: string)` | `void` |
-| `Clear` | `()` | `void` |
-| `GetSyncData` | `()` | `table` (Server) |
-| `GenerateKey` | `()` | `string` (GUID) |
-| `PrunePool` | `()` | `void` |
-| `CheckAdmin` | `(player: Player)` | `boolean` |
-| `Stop` | `()` | `void` |
-| `AddToHistory` | `(task: Task)` | `void` |
-
----
-
-## 📣 [Signal](API-Signal)
-
-| Method | Signature | Returns |
-| :--- | :--- | :--- |
-| `new` | `()` | `Signal` |
-| `Connect` | `(handler: (...any) -> ())` | `Connection` |
-| `Once` | `(handler: (...any) -> ())` | `Connection` |
-| `Fire` | `(...any)` | `void` |
-| `Wait` | `()` | `...any` |
-| `Destroy` | `()` | `void` |
-
-### Connection
-| Method | Signature | Notes |
-| :--- | :--- | :--- |
-| `Disconnect` | `()` | Unsubscribes the handler; safe to call multiple times |
-
----
-
-## 🌳 [BehaviorTree](API-BehaviorTree)
-
-| Node | Signature | Returns |
-| :--- | :--- | :--- |
-| `Selector` | `(children: {Node})` | `Node` (succeeds if any child succeeds) |
-| `Sequence` | `(children: {Node})` | `Node` (succeeds if all children succeed) |
-| `Inverter` | `(child: Node)` | `Node` (flips result) |
-| `Succeeder` | `(child: Node)` | `Node` (always Success) |
-| `Condition` | `(predicate: (fsm) -> boolean)` | `Node` |
-| `SetState` | `(name: string)` | `Node` |
-
----
-
-## 💾 [EntityPersistence](API-EntityPersistence)
-
-| Method | Signature | Returns |
-| :--- | :--- | :--- |
-| `Save` | `(entity, key, metadata?)` | `(boolean, string?)` |
-| `Load` | `(entity, key)` | `(boolean, table?, string?)` |
-| `Delete` | `(key: string)` | `(boolean, string?)` |
-| `Update` | `(key, mutateFn)` | `(boolean, string?)` |
-
----
-
-## 🗄️ [DataStoreHandler](API-DataStoreHandler)
-
-| Method | Signature | Returns |
-| :--- | :--- | :--- |
-| `get` | `(name, scope?, ordered?)` | `DataStoreWrapper` |
-| `ResetAccessCount` | `()` | `void` |
-
-### DataStoreWrapper
-| Method | Signature | Returns |
-| :--- | :--- | :--- |
-| `GetAsync` | `(key: string)` | `(boolean, any, string?)` |
-| `SetAsync` | `(key, value)` | `(boolean, nil, string?)` |
-| `UpdateAsync` | `(key, transformFn)` | `(boolean, any, string?)` |
-| `IncrementAsync` | `(key, delta)` | `(boolean, number?, string?)` |
-| `RemoveAsync` | `(key: string)` | `(boolean, any, string?)` |
-| `EnableRetry` | `(enabled: boolean)` | `void` |
-| `SetCachingTime` | `(seconds: number)` | `void` |
-| `SetRetryConfig` | `(config: RetryConfig?)` | `void` |
-
----
-
-## 🪵 [Logger](API-Logger)
-
-| Method | Signature | Returns |
-| :--- | :--- | :--- |
-| `new` | `(params: { Name?: string })` | `LoggerInstance` |
-| `Log` | `(params: { Level, Message, OperationId?, Data? })` | `void` |
-| `GetHistory` | `()` | `{LogEntry}` |
-
----
-
-## 🧩 [Factory](API-Factory)
-
-| Method | Signature | Returns |
-| :--- | :--- | :--- |
-| `Initialize` | `(Util)` | `void` |
-| `Get` | `(typeName, name)` | `class table` |
-| `GetAll` | `(typeName)` | `{ [string]: class }` |
-| `CompileFolder` | `(folder: Folder)` | `void` |
-| `CreateEntity` | `(params)` | `Entity?` |
-| `CreateStateMachine` | `(params)` | `StateMachine?` |
-
----
+![API Pages](https://img.shields.io/badge/API-16_pages-blue)
+![Strict Luau](https://img.shields.io/badge/Luau---!strict-0ea5e9)
+![Dashboard](https://img.shields.io/badge/ServiceManager-9_subsystems-8a2be2)
 
 > [!TIP]
-> For full parameter details, return types, and use-case guidance, click the module name to visit its dedicated page. For type definitions, see [API Types](API-Types).
+> For setup and conceptual walkthroughs, start with [Getting Started](Getting-Started), [Quick Start](Quick-Start), or [Architecture](Architecture). For terminology, use [Glossary](Glossary).
 
 ---
 
-## 📡 [NetworkManager](API-NetworkManager)
+## 🔎 Quick lookup
 
-NetworkManager is the internal RPC layer. You typically interact with it through Orchestrator methods (`ServerRequest`, `BroadcastEntityCommand`, `RegisterEntityCommandCallback`, etc.) rather than directly. See [API-NetworkManager](API-NetworkManager) for the full surface and [Replication-Pipeline](Replication-Pipeline) for the data-flow diagram.
-
----
-
-## 🎭 [ActorPool](API-ActorPool)
-
-Round-robin parallel job dispatcher built on Roblox Actors.
-
-| Method | Signature | Returns |
-| :--- | :--- | :--- |
-| `new` | `(workers: { Actor })` | `ActorPool` |
-| `Submit` | `(job: { name: string, input: any })` | `{ ok: boolean, output: any?, error: string? }` |
-
-> [!NOTE]
-> Pool capacity equals the number of `workers` passed to `new()`. This is fixed at construction — it is not a runtime setting. See [API-ActorPool](API-ActorPool) and [Pooling-Strategy](Pooling-Strategy).
-
----
-
-## 🔧 [ServiceManager](API-ServiceManager)
-
-Client-only dev/debug sidecar UI. Attach it with `Orchestrator:AttachServiceManager()`. See [API-ServiceManager](API-ServiceManager) for all 8 public methods.
-
-| Method | Signature | Notes |
-| :--- | :--- | :--- |
-| `GetOrchestrator` | `()` | Returns Orchestrator reference |
-| `GetFactory` | `()` | Returns Factory reference |
-| `Request` | `(requestName, ...)` | Typed server request |
-| `GetServerSyncData` | `()` | Latest server sync payload |
-| `CreateEntityFromFactory` | `(classOrName, params)` | Client-side entity creation |
-| `CreateStateMachineFromFactory` | `(classOrName, params)` | Client-side FSM creation |
-| `ClearConnections` | `(connections?)` | Disconnect and nil an array of connections |
-| `Toast` | `(Message, Type?)` | Show a toast notification |
-
----
-
-## 📖 Concept Pages
-
-| Page | What You'll Find |
+| If you need to... | Start here |
 | :--- | :--- |
-| [Architecture](Architecture) | System overview, bootstrap flow, component relationships |
-| [Hierarchical-FSM](Hierarchical-FSM) | `AddSubMachine` patterns, nested state machines |
-| [Replication-Pipeline](Replication-Pipeline) | Entity replication, NetworkManager internals |
-| [Pooling-Strategy](Pooling-Strategy) | `PoolEntity` patterns, ActorPool design |
-| [Performance-Tuning](Performance-Tuning) | FrameBudget, Priority, ActorPool sizing, profiling |
-| [Best-Practices](Best-Practices) | Anti-patterns, recommended patterns |
-| [Production-Readiness](Production-Readiness) | Security, DataStore, logging in production |
-| [Debugging](Debugging) | ServiceManager, log inspection, FSM visualizer |
-| [Versioning](Versioning) | Entity `Version`, schema migration |
-| [FAQ](FAQ) | Common questions and gotchas |
+| Bootstrap the framework and create runtime objects | [API: Orchestrator](API-Orchestrator) |
+| Understand how classes are compiled and registered | [API: Factory](API-Factory) |
+| Author states, transitions, and timers | [API: BaseStateMachine](API-BaseStateMachine) |
+| Build schema-backed data models | [API: BaseEntity](API-BaseEntity) |
+| Schedule work under a frame budget | [API: Scheduler](API-Scheduler) |
+| Debug live state in the dashboard | [API: ServiceManager](API-ServiceManager) |
+| Work with persistence and DataStores | [API: EntityPersistence](API-EntityPersistence), [API: DataStoreHandler](API-DataStoreHandler) |
 
 ---
 
-## 🔗 See Also
+## 🏗️ Core runtime
 
-- [API-Settings](API-Settings) — framework configuration and tuning recipes
-- [API-Types](API-Types) — shared type definitions
-- [Architecture](Architecture) — how all components fit together
-- [Best-Practices](Best-Practices) — recommended patterns and anti-patterns
+| Page | What it covers |
+| :--- | :--- |
+| [API: Orchestrator](API-Orchestrator) | Runtime bootstrap, object creation, lookup, cancellation, networking wrappers, and ServiceManager launch hooks. |
+| [API: Factory](API-Factory) | Module compilation, class lookup, registry ownership, and entity/FSM creation or reuse. |
+| [API: BaseStateMachine](API-BaseStateMachine) | State registration, transitions, lifecycle signals, hierarchical FSMs, `WaitSpan`, `ScheduleTransition`, and `Timeout`. |
+| [API: BaseEntity](API-BaseEntity) | Schema validation, staged updates, locking, serialization, replication, and cleanup. |
+| [API: Scheduler](API-Scheduler) | Frame-budgeted task execution, priority handling, task lifecycle, metrics, and heartbeat integration. |
+
+---
+
+## 🌳 AI, events, and networking
+
+| Page | What it covers |
+| :--- | :--- |
+| [API: BehaviorTree](API-BehaviorTree) | Functional behavior-tree nodes such as `Selector`, `Sequence`, `Condition`, and `SetState`. |
+| [API: Signal](API-Signal) | Lightweight event primitive used throughout the framework for connections, one-shots, and waits. |
+| [API: NetworkManager](API-NetworkManager) | Remotes, request/response plumbing, entity commands, event-bus telemetry, and structured remote activity. |
+| [API: ServiceManager](API-ServiceManager) | Dashboard boot flow, subsystem layout, snapshot model, drill-downs, and client/server inspection behavior. |
+| [API: Logger](API-Logger) | Structured logging, history buffers, level filtering, and component-scoped loggers. |
+
+---
+
+## 💾 Persistence, scaling, and configuration
+
+| Page | What it covers |
+| :--- | :--- |
+| [API: EntityPersistence](API-EntityPersistence) | Entity save/load envelopes, persistence manager behavior, and DataStore integration patterns. |
+| [API: DataStoreHandler](API-DataStoreHandler) | Safe DataStore wrapper with throttling, caching, retry, and wrapper-level configuration. |
+| [API: ActorPool](API-ActorPool) | Round-robin Actor workers for CPU-bound parallel jobs that stay out of the main thread. |
+| [API: Settings](API-Settings) | Runtime tuning knobs for logging, scheduling, replication, persistence, and other core subsystems. |
+| [API: Types](API-Types) | Public type contracts for strict Luau modules and framework-aware annotations. |
+
+---
+
+## ✅ Coverage
+
+This index links every API page currently shipped in the wiki:
+
+- `API-ActorPool`
+- `API-BaseEntity`
+- `API-BaseStateMachine`
+- `API-BehaviorTree`
+- `API-DataStoreHandler`
+- `API-EntityPersistence`
+- `API-Factory`
+- `API-Logger`
+- `API-NetworkManager`
+- `API-Orchestrator`
+- `API-Scheduler`
+- `API-ServiceManager`
+- `API-Settings`
+- `API-Signal`
+- `API-Types`
+
+With this page included, the API section contains **16 total `API-*.md` pages**.
+
+---
+
+## 🔗 Related concept pages
+
+- [Architecture](Architecture) — subsystem relationships and bootstrap order
+- [Replication Pipeline](Replication-Pipeline) — entity sync flow and snapshots
+- [Hierarchical FSM](Hierarchical-FSM) — nested state-machine patterns
+- [Performance Tuning](Performance-Tuning) — frame budgets, actor pools, and scheduling strategy
+- [Versioning](Versioning) — persistence envelopes and migration strategy
+- [Glossary](Glossary) — definitions for framework terms used across the API docs

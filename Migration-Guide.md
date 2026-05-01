@@ -1,107 +1,269 @@
 # Migration Guide
 
-Recent behavioral and additive changes for users upgrading. Cross-references the relevant API pages for full details.
+A practical upgrade guide for teams moving from older RBXStateMachine snippets and docs to the current `FSM/Orchestrator` runtime.
+
+> [!IMPORTANT]
+> This page focuses on the migration issues most likely to affect real projects using older wiki examples: bootstrap path changes, auto-registration assumptions, FSM auto-start, scheduler startup, testing paths, and entity mutability.
 
 ---
 
-## ⚠️ Behavioral Changes
+## 1. The biggest doc-era differences
 
-### BaseEntity ([API-BaseEntity](API-BaseEntity))
-- **`__call` metamethod**: Now returns `self` instead of the context table (enables chaining). If you relied on the old return value, capture the context table you pass in instead.
-- **`ReleaseLock`**: Now resets `EntityLocked` to `nil` (not `false`). Use `not EntityLocked` to check lock state.
-- **`Destroy`**: `IsValid` is now set to `false` **after** firing the `Destroyed` signal, so handlers can safely read entity state. Cleanup tasks are individually `pcall`-wrapped. Signal teardown is deferred via `task.defer`.
-- **Pool Reuse**: When an entity is reused from the pool, signals (`StateUpdated`, `Destroyed`) are recreated, `Version` resets to `0`, and `Data` / `Pending` / `Context` / `_cache` / `EntityLocked` are cleared. **Old listeners on the original entity will not fire on the reused instance** — re-attach after acquiring.
+If your project was built from older examples, these are the first things to verify.
 
-### BaseStateMachine ([API-BaseStateMachine](API-BaseStateMachine))
-- **Function-state cleanup**: A function returned from a state function now runs on state **leave** (previously ran immediately on entry due to a bug). See [Legacy state function cleanup return](API-BaseStateMachine#-legacy-state-function-cleanup-return).
-- **State `OnEnter` errors**: Now isolated via `xpcall` — a throwing `OnEnter` no longer leaves the FSM half-transitioned.
-- **`EnableInternalLoop`**: New API to re-enable the internal heartbeat after `DisableInternalLoop`.
-- **`Fail(reason)`**: Now safe when `Logger.History` is `nil`; uses `table.concat` instead of repeated string concatenation.
-
-### Registry
-- **`GetAllEntities` / `GetAllStateMachines`**: Now return shallow clones — safe to iterate while mutating the registry (e.g., destroying entities). Code that mutated the returned table in-place to update the registry must use `RegisterEntity` / `UnregisterEntity` instead.
-- **`EntityUnregistered`**: New signal, fires with `(id, entity)` after unregistration.
-- **`Destroy`**: New method that destroys all registry signals.
-
-### Scheduler ([API-Scheduler](API-Scheduler))
-- **`_running` table**: Now strictly tracks in-flight tasks. RunService connections moved to `_connections`. Test/diagnostic code that read `scheduler._running.Heartbeat` to access connections must use `scheduler._connections.Heartbeat`.
-- **`Stop()`**: New method to cleanly disconnect all RunService connections.
-- **`_taskCount`**: Now correctly decremented on `Schedule()` overwrite, not just on completion / deschedule.
-
-### Orchestrator
-- **`DeleteAllEntities` / `CancelAll`**: Now collect entities/SMs into a snapshot list before iterating, preventing skip-on-mutation when destroyers auto-unregister.
-- **`RetryStateMachine`**: Now deep-clones context before destroying the old SM, preventing stale references.
-- **`shared.fsm.__index`**: Yield uses exponential backoff with a 5s timeout — replaces the busy-wait that caused thundering herds.
-
-### ContextObject
-- **`Fire`**: Listener errors are now logged via `warn(...)` instead of being silently swallowed.
-
-### Logger / Settings
-- **Log-level weights** (documentation fix, not behavioral): The correct weights are `ERROR = 1`, `WARN = 2`, `INFO = 3`, `DEBUG = 4`. A message is printed only when its weight is **≤** `Settings.Logger.MinimumLoggingLevel`. See [Log Level Weights](API-Logger#-log-level-weights).
+| Older assumption | Current runtime |
+| --- | --- |
+| framework is `ReplicatedStorage.RBXStateMachine` | repo default maps to `ReplicatedStorage.Orchestrator` |
+| scheduler is separate/manual | scheduler is started during `RegisterComponents()` |
+| `CreateStateMachine()` returns idle machine by default | auto-start is now the default unless `AutoStart = false` |
+| tests are under `FSM/Tests` | real automated suite is under `FSM/Orchestrator/ServiceManager/Tests` |
+| entity/FSM folders must be one exact path | factory scans all descendants for alias-named folders |
+| any entity with `ApplyChanges` can always commit | `UpdateEntity()` requires `Mutable = true` |
 
 ---
 
-## ➕ Non-Breaking Additions
+## 2. Update your require path first
 
-- **TestBase**: `t:AssertNotNil(value, msg)`, `t:AssertThrows(fn, msg)`
-- **Scheduler**: `Scheduler:Stop()`
-- **BaseStateMachine**: `BaseStateMachine.EnableInternalLoop()`
-- **Registry**: `Registry.Destroy()`, `Registry.EntityUnregistered` signal
-
----
-
-## 🔄 Parity Update (Backported Features & Behavioral Fixes)
-
-### ⚠️ Breaking Changes
-
-#### `StateUpdated` fires with 2 arguments
-`StateUpdated` now fires with `(changes, changedKeys)` where `changedKeys` is an array of all changed key names (including nil-cleared ones). Code that connected with `function(changes)` still works, but if you need to detect nil-cleared fields, use the second argument.
+Old snippets often look like this:
 
 ```lua
-entity.StateUpdated:Connect(function(changes, changedKeys)
-    for _, key in ipairs(changedKeys) do
-        print(key, "->", changes[key]) -- changes[key] may be nil for cleared fields
-    end
+local FSM = require(game:GetService("ReplicatedStorage").RBXStateMachine)
+FSM.Orchestrator:RegisterComponents()
+```
+
+Current repo-aligned bootstrap should look like this:
+
+```lua
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Orchestrator = require(ReplicatedStorage:WaitForChild("Orchestrator"))
+Orchestrator:RegisterComponents()
+```
+
+If your Rojo project still intentionally exposes a different module name, that is fine—but this repository's own source-of-truth mapping is `ReplicatedStorage.Orchestrator`.
+
+---
+
+## 3. Stop manually starting what the bootstrap already starts
+
+### 3.1 Scheduler startup
+
+Older guidance often treated the scheduler as optional manual setup. In the current Orchestrator bootstrap:
+
+- scheduler is initialized
+- `Orchestrator.Scheduler:Start()` is called
+- the global FSM heartbeat task is scheduled
+
+So code like this is usually redundant in normal usage:
+
+```lua
+Orchestrator.Scheduler:Start()
+```
+
+### 3.2 FSM startup
+
+Older gameplay code often did:
+
+```lua
+local job = Orchestrator.CreateStateMachine({...})
+job:Start({ State = "Validate" })
+```
+
+In the current factory, `CreateStateMachine()` auto-starts unless you explicitly pass:
+
+```lua
+AutoStart = false
+```
+
+### When manual `:Start()` is still correct
+
+- you intentionally disabled auto-start
+- you created the machine outside the usual factory flow
+- you need strict delayed orchestration after construction
+
+---
+
+## 4. Update your folder assumptions
+
+Older docs often implied only one hard-coded folder path. The current factory scans all descendants for these alias names:
+
+### Entity aliases
+
+- `Entity`
+- `Entities`
+
+### FSM aliases
+
+- `StateMachine`
+- `StateMachines`
+- `SM`
+- `FSM`
+
+### Migration recommendation
+
+Even though discovery is more flexible now, standardize on:
+
+```text
+ReplicatedStorage/Entity
+ReplicatedStorage/StateMachine
+```
+
+unless you have a strong architectural reason to do otherwise.
+
+---
+
+## 5. Audit entity mutability
+
+This is one of the most important upgrade checks.
+
+If an entity ever does:
+
+```lua
+self:UpdateEntity()
+```
+
+then declare:
+
+```lua
+Mutable = true
+```
+
+Older example patterns may appear to work conceptually but now fail fast at commit time on immutable entities.
+
+### Quick search checklist
+
+Search for entities that:
+
+- define `Open`, `Close`, `Reset`, `Damage`, `Heal`, or similar mutating methods
+- call `UpdateEntity()` directly
+- stage schema values before committing
+
+Then confirm each one explicitly opts into mutability.
+
+---
+
+## 6. Modernize timing patterns
+
+If your older code uses `task.delay()` or hand-rolled timers inside states, prefer the current native timing model:
+
+- fixed delayed exit → `ScheduleTransition()`
+- state-owned deadline → `Timeout` + `OnTimeout`
+- reactive branching → `Transitions[].Condition`
+- delayed self-loop/polling → `WaitSpan`
+
+### Example migration
+
+Old style:
+
+```lua
+self:AddState("Idle", function(fsm)
+    task.delay(2, function()
+        if fsm.State == "Idle" then
+            fsm.State = "Spin"
+        end
+    end)
 end)
 ```
 
-#### `IsValid` is `true` during `Destroyed` signal handlers
-Previously, `IsValid` was set to `false` **before** the `Destroyed` signal fired. Now `IsValid` remains `true` until **after** the signal fires, so handlers can safely read entity state. Code that checked `entity.IsValid` in a `Destroyed` handler expecting `false` will now see `true`.
+Better current style:
 
-#### `OnLeave` not called on self-transition
-When transitioning to the **same** state (re-entry), `OnLeave` is no longer called. Only `OnEnter` fires. If your state relies on `OnLeave` being called during re-entry, refactor to use an explicit exit-then-enter pattern.
-
-#### Terminal state `OnEnter` runs synchronously
-Terminal state `OnEnter` callbacks (and function-state bodies) now run **synchronously** (inline) before auto-finish, ensuring the callback completes before teardown. Previously these were deferred via `task.defer`. Non-terminal states still use `task.defer`.
-
-#### `CreateStateMachine` auto-starts by default
-`Factory.CreateStateMachine` now auto-starts the SM unless `AutoStart = false` is passed. Code that previously called `Start()` manually after `CreateStateMachine` will still work (double-start is a no-op), but code that expected the SM to remain idle after creation must pass `AutoStart = false`.
-
-#### `ReleaseLock` sets `nil` not `false`
-`ReleaseLock` now sets `EntityLocked = nil` instead of `false`. Code comparing `EntityLocked == false` to check for "unlocked" should use `not EntityLocked` instead.
-
-### ➕ Non-Breaking Additions (Parity Update)
-
-- **`_pendingKeys` tracking**: Nil writes (`entity.Prop = nil`) are now tracked and committed correctly.
-- **Schema `"any"` type**: Schema fields with `Type = "any"` accept any value type.
-- **Schema `Default` fallback**: Schema fields with a `Default` property return that default when value is nil.
-- **`InitialData` parameter**: `Subclass.new` and `CreateEntity` accept `InitialData` to pre-populate data.
-- **`StaticInit` hook**: `CompileModule` tries `StaticInit(Utility)` before falling back to `Initialize(Utility)`.
-- **Reentrance guard**: `ChangeState` queues requests during in-flight transitions.
-- **`_pendingUpdates` buffer**: Client-side entity updates arriving before entity creation are buffered and drained.
-- **Schema validation on client**: Incoming replicated updates validated against schema.
-- **Version gap warning**: Warns when entity version jumps by more than 1.
-- **`Context.FSM` injection**: `CreateStateMachine` sets `newSM.Context.FSM = newSM`.
-- **Context/definition cloning**: Factory clones context and definitions before modification.
-- **Re-entrant init guard**: `Initialize()` is safe to call concurrently.
+```lua
+self:AddState("Idle", function(fsm)
+    fsm:ScheduleTransition(2, "Spin")
+end, { "Spin" })
+```
 
 ---
 
-## 🔗 See Also
+## 7. Update your debugging workflow
 
-- [Versioning](Versioning) — envelope schema details, version fields, and `Deserialize` migration recipes
-- [API: BaseEntity](API-BaseEntity) — `Serialize`, `Deserialize`, schema `Default`, and `Type = "any"` documentation
-- [API: Factory](API-Factory) — `CompileFolder`, `StaticInit`, and `AutoStart` bootstrap behavior
-- [API: BaseStateMachine](API-BaseStateMachine) — reentrance guard, sub-machines, and `Context.FSM` injection
-- [Best Practices](Best-Practices) — patterns that avoid the breaking-change pitfalls described here
-- [FAQ](FAQ) — common error messages encountered during migration
+Older docs often stop at logs. The current runtime has a much richer debugging surface through ServiceManager.
+
+Current root tabs:
+
+- `TASKS`
+- `FSM`
+- `ENTITY`
+- `NETWORK`
+- `DATASTORE`
+- `INSIGHTS`
+- `CONSOLE`
+- `LOGS`
+- `PROFILER`
+
+Migration recommendation:
+
+- keep log-based debugging for failures
+- add ServiceManager-driven inspection for state, replication, and performance issues
+- use `server` context when debugging authoritative problems
+
+---
+
+## 8. Update test references
+
+Older text may mention `FSM/Tests` as the main suite location.
+
+Current automated test source of truth is:
+
+```text
+FSM/Orchestrator/ServiceManager/Tests
+```
+
+with:
+
+- `TestRunner.luau`
+- `RunAllTests.luau`
+- `Specs/*.spec.luau`
+
+The repo currently contains 18 spec files there.
+
+---
+
+## 9. Migration checklist by area
+
+### Bootstrap
+
+- [ ] require path updated to `ReplicatedStorage.Orchestrator`
+- [ ] both server and client call `RegisterComponents()`
+- [ ] no redundant manual scheduler startup in normal boot flow
+
+### Components
+
+- [ ] entity and FSM folders use supported alias names
+- [ ] modules return table definitions
+- [ ] entity definitions that commit changes declare `Mutable = true`
+
+### FSM usage
+
+- [ ] manual `:Start()` calls reviewed for redundancy
+- [ ] timing patterns modernized to `ScheduleTransition` / `Timeout` / `Condition`
+- [ ] duplicate ID assumptions removed
+
+### Debugging / tooling
+
+- [ ] ServiceManager started only in development/staging contexts
+- [ ] test references updated to `ServiceManager/Tests`
+- [ ] profiling workflow uses `TASKS`, `PROFILER`, and `INSIGHTS`
+
+---
+
+## 10. Safe migration sequence
+
+A low-risk order for upgrading an existing game:
+
+1. update the framework require path
+2. confirm registration folders are discoverable
+3. audit mutable entities
+4. remove redundant manual starts only after verifying auto-start expectations
+5. modernize timer patterns
+6. validate replication in Studio with ServiceManager
+7. run automated specs / smoke tests before shipping
+
+---
+
+## Related guides
+
+- [Getting Started](Getting-Started)
+- [Registration Guide](Registration-Guide)
+- [Examples](Examples)
+- [Debugging](Debugging)
+- [Tests](Tests)

@@ -1,330 +1,416 @@
-# Persistence Versions & Migrations
+# Versioning
 
-How to evolve entity schemas over time without losing saved player data.
+Comprehensive guide to RBXStateMachine's runtime entity versions, in-memory history, and how that differs from persistence-envelope versioning.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: Envelope format is defined in `EntityPersistence.luau` (`encodePayload`/`decodePayload`). The `version` field in the envelope is always `1` in the current implementation and is not auto-incremented by the framework — it is a reserved field for your migration dispatch logic. You are responsible for bumping and checking it inside your `Deserialize` override.
+> **Audit scope (2026-05):** This page was verified against:
+> - `FSM/Orchestrator/Core/Factory/BaseEntity.luau`
+> - `FSM/Orchestrator/Core/Factory/init.luau`
+> - `FSM/Orchestrator/init.luau`
+> - `FSM/Orchestrator/Core/Factory/PersistenceManager/EntityPersistence.luau`
+>
+> There are **two separate version systems** in the audited source:
+> 1. **Runtime entity versioning** — `entity._privateProperties.Version`, packet `_v`, `_versionHistory`
+> 2. **Persistence envelope versioning** — JSON field `version = 1` written by `EntityPersistence.encodePayload(...)`
+>
+> They are not automatically linked.
 
 ---
 
 ## 🎯 Overview
 
-Every time you call `EntityPersistence:Save(entity, key)`, the entity's serialised data is wrapped in a versioned envelope before being written to the DataStore. When you call `Load`, the envelope is decoded and its `data` field is passed to `entity:Deserialize(data)`. This decoding step is your primary migration hook.
+Every successful `BaseEntity:UpdateEntity()` commit increments a runtime version counter. That version:
 
-Schema changes fall into two categories:
+- becomes `entity.Version` via proxy access,
+- is appended to outgoing replication payloads as `_v`,
+- is recorded in `_versionHistory`,
+- is used by clients to reject stale deltas.
 
-- **Non-breaking** (adding new optional fields, widening types): the default-value strategy handles these with zero code.
-- **Breaking** (renaming fields, changing types, removing required fields, restructuring tables): these require explicit transform logic in `Deserialize`.
+Separately, every persistence save writes a JSON envelope with:
 
-The framework never runs migrations automatically. You are responsible for writing and versioning that logic. The payoff is full control: a single `Deserialize` override can handle every historical schema version ever shipped.
+```json
+{ "version": 1, "updatedAt": 1706240000, "data": { ... }, "meta": { ... } }
+```
+
+That persistence `version` is currently a fixed marker, not a runtime conflict token.
 
 ---
 
-## 📦 The Persistence Envelope
+## 🧭 Version Domains
 
-Every DataStore key written by `EntityPersistence:Save` contains a JSON object with this exact structure:
+| Domain | Storage location | Incremented by | Used for |
+| :--- | :--- | :--- | :--- |
+| Runtime entity version | `entity._privateProperties.Version` | `BaseEntity:UpdateEntity()` | ordering commits and replication packets |
+| Replication packet version | `changes._v` | server `UpdateEntity()` / snapshot seeding | stale-packet rejection on clients |
+| Version history | `entity._privateProperties._versionHistory` | server commits + client inbound delta apply | debugging / diff inspection |
+| Persistence envelope version | JSON `version` field | `EntityPersistence.encodePayload(...)` | static envelope marker only |
 
-```json
+---
+
+## 🔧 Exact Runtime Structures
+
+### Runtime version counter
+
+```luau
+privateProperties.Version = 0 :: number
+```
+
+- Starts at `0` for new entities.
+- Increments only on successful `UpdateEntity()`.
+- Can be seeded from `InitialData._v` during snapshot create / pooled reuse.
+
+### Version history buffer
+
+```luau
+privateProperties._versionHistory = {} :: {
+    {
+        Version: number,
+        Time: number,
+        Changes: {
+            [string]: {
+                From: any,
+                To: any,
+            },
+        },
+    },
+}
+privateProperties._versionHistoryMax = 50
+```
+
+- `Time` uses `os.clock()`.
+- History is capped at **50** entries.
+- Oldest entries are removed FIFO when the cap is exceeded.
+- Pool reuse clears the history.
+
+Example entry:
+
+```lua
 {
-    "version": 1,
-    "updatedAt": 1706240000,
-    "data": { "...entity fields..." },
-    "meta": { "...caller-supplied metadata..." }
+    Version = 12,
+    Time = 1532.443,
+    Changes = {
+        Health = { From = 80, To = 65 },
+        LastDamagedBy = { From = nil, To = "NPC_09" },
+    },
 }
 ```
 
-### Field Reference
+---
 
-| Field | Type | Set By | Description |
-| :--- | :--- | :--- | :--- |
-| `version` | `number` | `encodePayload` (always `1`) | Reserved migration discriminator. The framework always writes `1`. You can overwrite this inside your own `Serialize`/migration logic if you want version-aware envelopes, but nothing in the framework reads it for dispatch. |
-| `updatedAt` | `number` | `encodePayload` (always `os.time()`) | Unix timestamp of the write. Useful for diagnosing stale saves or calculating time-since-last-login. |
-| `data` | `table` | `entity:Serialize()` return value | The entity's persisted property values. Only schema fields with `Persist = true` are included. |
-| `meta` | `table` | `metadata` arg to `Save(entity, key, metadata)` | Arbitrary caller-supplied data. Defaults to `{}`. Preserved across `Update(...)` calls. |
+## 🔼 Version Bump Flow
 
-> [!NOTE]
-> `Load` extracts `decoded.data` and passes it to `Deserialize`. The `meta` and `version` fields are available as the second return value of `decodePayload` internally, but are not forwarded to `Deserialize`. If you need to migrate based on `version`, embed it inside `data` in your `Serialize` override.
+```mermaid
+flowchart TD
+    A[Schema writes staged in Pending] --> B[UpdateEntity()]
+    B --> C[Build history snapshot From->To]
+    C --> D[Commit Pending into Data]
+    D --> E[Clear Pending / cache]
+    E --> F[Version += 1]
+    F --> G[changes._v = Version]
+    G --> H[Append _versionHistory entry]
+    H --> I[StateUpdated:Fire(changes, changedKeys)]
+    I --> J[Server replication listener broadcasts _v]
+```
 
 ---
 
-## 📚 Concepts / Patterns
+## 🧱 `BaseEntity:UpdateEntity(lockingCallerId: string?) -> boolean`
 
-### Pattern 1: Default-Value Strategy (Non-breaking Additions)
+This is the only built-in place where runtime version bumps occur.
 
-When you add a new field to a schema that has never existed in any saved data, define its `Default` in the schema. If `Deserialize` encounters saved data that doesn't contain the field, the schema default is used:
+### Exact order of operations
+
+1. Validate:
+   - `IsValid == true`
+   - entity not locked by another caller
+   - pending changes exist
+   - entity is mutable
+2. Snapshot pending keys.
+3. Build `historySnapshot` with `{ From, To }` values **before** commit.
+4. Copy pending values into committed `Data`.
+5. Clear `Pending`, `_pendingKeys`, `_cache`.
+6. Increment `Version`.
+7. Set `changes._v = Version`.
+8. Append `_versionHistory` entry.
+9. Fire `StateUpdated(changes, changedKeys)`.
+10. Call `ApplyChanges(visualChanges)` with `_v` stripped out.
+
+### Important edge cases
+
+- Failed validation means **no version bump**.
+- `Deserialize(...)` alone does **not** bump version.
+- Nil-clears are preserved in history because `_pendingKeys` tracks them explicitly.
+
+---
+
+## 📚 `_versionHistory` on Server and Client
+
+### Server-side population
+
+During `UpdateEntity()` the server records a history entry for every successful commit.
+
+### Client-side population
+
+When a client receives a valid replicated delta, `Orchestrator.init.luau` also appends a history entry locally before writing incoming fields into `Data`.
+
+That means each client mirror keeps its own last-50 diff ring buffer for the subset of changes it actually received.
+
+### What history is good for
+
+- debug HUDs,
+- audit trails,
+- local rollback tools you write yourself,
+- detecting noisy fields,
+- understanding why a mirror jumped from one value to another.
+
+### What history is **not**
+
+- persisted to DataStore,
+- automatically replicated in full,
+- authoritative across servers,
+- a built-in undo system.
+
+---
+
+## 🛰️ Replication Versioning and Conflict Resolution
+
+### Server broadcast
+
+Every replicated entity packet includes `_v`:
 
 ```lua
-local PlayerEntity = BaseEntity:Extend({
-    Schema = {
-        Coins       = { Type = "number", Default = 0,   Persist = true },
-        Level       = { Type = "number", Default = 1,   Persist = true },
-        -- New field added in v1.5 — older saves simply won't have it
-        Prestige    = { Type = "number", Default = 0,   Persist = true },
-    }
+{ HP = 42, State = "Aggro", _v = 15 }
+```
+
+### Client acceptance rules
+
+When a client receives `changes` for an existing entity:
+
+1. read `newVersion = changes._v`,
+2. compare to current local version,
+3. drop packet if `newVersion <= currentVersion`,
+4. warn if `newVersion - currentVersion > 1`,
+5. accept packet and update local `Version` otherwise.
+
+### Practical conflict policy
+
+| Situation | Outcome |
+| :--- | :--- |
+| duplicate packet | dropped |
+| out-of-order older packet | dropped |
+| newer packet with version gap | accepted, warning logged |
+| same-field writes on server across multiple commits | last accepted `_v` wins on client |
+| rate-limited coalesced packet | intermediate versions may be skipped; latest state wins |
+
+This is effectively **server-authoritative last-write-wins with stale-packet rejection**.
+
+---
+
+## 🤝 Optimistic Concurrency
+
+RBXStateMachine gives you the primitives for optimistic concurrency, but not a single built-in CAS helper.
+
+### Pattern 1: Entity-local optimistic check
+
+Capture a version, do work, then verify the entity did not change before committing.
+
+```lua
+local observedVersion = entity.Version
+local nextHealth = math.max((entity.Health or 0) - 10, 0)
+
+if entity.Version ~= observedVersion then
+    return false, "StaleEntityRead"
+end
+
+entity.Health = nextHealth
+local ok = entity:UpdateEntity()
+return ok
+```
+
+Use this when your code performs multi-step logic and wants to abort if another system committed first.
+
+### Pattern 2: Lock + version for stricter serialization
+
+`BaseEntity` also exposes:
+
+```luau
+BaseEntity:AcquireLock(callerId: string) -> boolean
+BaseEntity:ReleaseLock(callerId: string) -> boolean
+```
+
+Example:
+
+```lua
+local opId = "Damage:" .. tostring(os.clock())
+if not entity:AcquireLock(opId) then
+    return false, "Busy"
+end
+
+local startVersion = entity.Version
+entity.Health = math.max((entity.Health or 0) - 25, 0)
+local ok = entity:UpdateEntity(opId)
+entity:ReleaseLock(opId)
+
+if ok then
+    print("Committed version", entity.Version, "from", startVersion)
+end
+```
+
+### Pattern 3: DataStore-level optimistic concurrency
+
+`EntityPersistence:Update(...)` delegates to Roblox `UpdateAsync`, which is itself an optimistic read-modify-write loop at the key level.
+
+```lua
+controller:Update("Player_123", function(data)
+    data.Coins = (data.Coins or 0) + 50
+    return data
+end)
+```
+
+That protects the stored payload against concurrent writers at the DataStore key, but it does **not** use `entity.Version` or `_versionHistory`.
+
+---
+
+## 🧨 Conflict Resolution Rules You Should Design Around
+
+### Runtime entity conflicts
+
+If two server systems race to mutate the same entity:
+
+- whoever successfully commits later gets the higher version,
+- clients converge to the highest version they receive,
+- without locks, shared `Pending` state can still interleave before commit.
+
+**Recommendation:** use `AcquireLock(...)` when multiple subsystems may stage writes concurrently.
+
+### Client/server conflicts
+
+Clients should treat replicated entity data as read-only mirrors.
+
+- local speculative writes are overwritten by the next accepted `_v`,
+- there is no client-originated entity-state merge path,
+- use `ServerCommandEntity(...)` to request mutation instead of editing mirror data.
+
+### Snapshot vs live delta conflicts
+
+Late joiners can receive deltas before their snapshot-created mirror exists.
+
+Conflict resolution is:
+
+1. buffer packets,
+2. create entity from snapshot,
+3. sort buffered packets by `_v`,
+4. apply only versions newer than the snapshot's `_v`.
+
+---
+
+## 💾 Persistence Versioning
+
+### What `EntityPersistence` writes
+
+```lua
+HttpService:JSONEncode({
+    version = 1,
+    updatedAt = os.time(),
+    data = data,
+    meta = meta or {},
 })
--- No Deserialize override needed; 'Prestige' defaults to 0 for existing players.
 ```
 
-**When to use**: Any time you add a new field that existing players can safely start at its default value.
+### Important distinction
 
-**When NOT to use**: When the new field must be derived from existing saved data (e.g. computing `Experience` from an existing `Level`). That requires explicit migration logic.
+- **Runtime version** (`entity.Version`) changes constantly.
+- **Envelope version** (`version`) is currently fixed at `1`.
 
----
+So if you need persistence-schema migration dispatch, you should embed your own version field inside `data`.
 
-### Pattern 2: Field Rename Migration
-
-The most common breaking change: a field is renamed. Old saves contain the old name; new code expects the new name.
-
-```lua
--- Schema: 'Level' renamed to 'Experience' in game version 2.0
-local WarriorEntity = BaseEntity:Extend({
-    Schema = {
-        Experience = { Type = "number", Default = 0, Persist = true },
-        -- 'Level' is removed from schema
-    }
-})
-
-function WarriorEntity:Deserialize(data)
-    -- v1 → v2: rename Level → Experience (1 Level = 1000 XP)
-    if data.Level ~= nil and data.Experience == nil then
-        data.Experience = data.Level * 1000
-        data.Level = nil
-    end
-
-    self.Super:Deserialize(data)
-end
-```
-
-> [!CAUTION]
-> Do not remove `data.Level` before confirming `data.Experience` is absent. If a player saved after the migration already ran, `data.Experience` is populated and `data.Level` is nil — the guard `data.Level ~= nil` prevents double-conversion.
-
----
-
-### Pattern 3: Adding a New Field With a Computed Default
-
-When a new field must be seeded from other saved data (not from a static default):
-
-```lua
--- New field 'Rank' must be computed from saved 'Wins' on first load
-function PlayerEntity:Deserialize(data)
-    -- Seed Rank from Wins if Rank is absent
-    if data.Rank == nil and data.Wins ~= nil then
-        if data.Wins >= 100 then
-            data.Rank = "Gold"
-        elseif data.Wins >= 10 then
-            data.Rank = "Silver"
-        else
-            data.Rank = "Bronze"
-        end
-    end
-
-    self.Super:Deserialize(data)
-end
-```
-
----
-
-### Pattern 4: Type Change
-
-Changing a field from one type to another is always a breaking change. The framework's schema validator will reject the old type if it doesn't match the new schema definition.
-
-```lua
--- 'Inventory' changed from string (comma-separated IDs) to table (array of IDs)
-function PlayerEntity:Deserialize(data)
-    if type(data.Inventory) == "string" then
-        -- Convert legacy "sword,shield,potion" to { "sword", "shield", "potion" }
-        local items = {}
-        for item in data.Inventory:gmatch("[^,]+") do
-            table.insert(items, item)
-        end
-        data.Inventory = items
-    end
-
-    self.Super:Deserialize(data)
-end
-```
-
-> [!WARNING]
-> If you deploy a type change without a `Deserialize` migration and an existing player loads, `Deserialize` will attempt to write the old-type value into a new-type property. The schema validator will reject it, leaving the field at its schema default. The old data is **silently discarded**. Always write the migration first.
-
----
-
-### Pattern 5: Field Removal
-
-When removing a field from the schema, the framework **automatically drops** unknown fields during `Deserialize` (properties not present in the current schema are not applied to the proxy). The field remains in the raw DataStore value until the player's data is next saved with `Save`.
-
-```lua
--- 'OldBadgeId' is removed from schema in v3.
--- No Deserialize override needed — the framework discards it on load.
--- The field will be absent from the envelope on next Save.
-```
-
-> [!CAUTION]
-> The data is not physically removed from the DataStore until the next successful `Save`. If you accidentally remove a field and need to recover it, add it back to the schema immediately. The raw value is still in the DataStore.
-
----
-
-### Pattern 6: Chained Migration (v1 → v2 → v3)
-
-When a schema has gone through multiple breaking changes, chain migrations sequentially in a single `Deserialize`:
-
-```lua
--- Game version history:
---   v1: { Level, Mana, Stamina }
---   v2: { Experience, Mana, Stamina }  (Level → Experience)
---   v3: { Experience, Energy }         (Mana + Stamina merged into Energy)
-
-function PlayerEntity:Deserialize(data)
-    -- v1 → v2: rename Level to Experience
-    if data.Level ~= nil and data.Experience == nil then
-        data.Experience = data.Level * 1000
-        data.Level = nil
-    end
-
-    -- v2 → v3: merge Mana + Stamina into Energy
-    if (data.Mana ~= nil or data.Stamina ~= nil) and data.Energy == nil then
-        local mana    = data.Mana    or 0
-        local stamina = data.Stamina or 0
-        data.Energy   = math.floor((mana + stamina) / 2)
-        data.Mana     = nil
-        data.Stamina  = nil
-    end
-
-    self.Super:Deserialize(data)
-end
-```
-
-The key principle: each migration block is guarded by conditions that check for the *source* fields and the *absence* of the *target* fields. This makes the migrations **idempotent** — running them on already-migrated data is a no-op.
-
----
-
-### Pattern 7: Embedded Version Discriminator
-
-If you want to dispatch migrations based on an explicit version number rather than field-presence heuristics, embed `_schemaVersion` in `data` via a `Serialize` override:
+### Recommended persistence schema version pattern
 
 ```lua
 function PlayerEntity:Serialize()
     local data = self.Super:Serialize()
-    data._schemaVersion = 3  -- current schema version
+    data._schemaVersion = 3
     return data
 end
 
 function PlayerEntity:Deserialize(data)
-    local v = data._schemaVersion or 1  -- assume v1 if absent (legacy save)
+    local v = data._schemaVersion or 1
 
-    if v < 2 then
-        -- v1 → v2 migrations
-        if data.Level ~= nil then
-            data.Experience = data.Level * 1000
-            data.Level = nil
-        end
+    if v < 2 and data.Level ~= nil and data.Experience == nil then
+        data.Experience = data.Level * 1000
+        data.Level = nil
     end
 
-    if v < 3 then
-        -- v2 → v3 migrations
-        if data.Mana ~= nil or data.Stamina ~= nil then
-            data.Energy = math.floor(((data.Mana or 0) + (data.Stamina or 0)) / 2)
-            data.Mana, data.Stamina = nil, nil
-        end
+    if v < 3 and data.Mana ~= nil and data.Energy == nil then
+        data.Energy = data.Mana
+        data.Mana = nil
     end
 
-    data._schemaVersion = nil  -- don't expose as a schema property
+    data._schemaVersion = nil
     self.Super:Deserialize(data)
 end
 ```
 
+That custom `_schemaVersion` is where you should perform schema migration dispatch, not the envelope-level `version` field.
+
 ---
 
-### Pattern 8: Global Patch via `Update()`
+## 🧩 Edge Cases
 
-Use `EntityPersistence:Update(key, mutateFn)` to patch stored data for players who are not currently logged in — without needing to load an entity into memory. Useful for fixing a data bug across your entire playerbase.
+1. **`Deserialize(...)` does not change runtime version.** It stages values but does not increment `Version`.
+2. **Snapshot create can seed version without a commit.** `InitialData._v` is copied into `pp.Version` when the entity is created from snapshot/initial data.
+3. **Pool reuse resets version state.** Reused pooled entities clear `_versionHistory` and reset `Version` to `0` unless reseeded by `InitialData._v`.
+4. **History timestamps are process-local.** `os.clock()` is good for relative ordering inside a server/client process, not for cross-server wall-clock analysis.
+5. **Gap warnings do not mean rollback happened.** They only mean the client skipped one or more intermediate versions.
+6. **There is no built-in rollback API.** You can inspect `_versionHistory`, but restoring old values is your own code.
+
+---
+
+## 🚀 Real Code Examples
+
+### Example 1: Inspect the last few diffs
 
 ```lua
--- Standalone server Script: fix negative-coin balances
-local controller = EntityPersistence.new({
-    DataStoreName    = "PlayerSaves",
-    KeyPrefix        = "Player",
-    DataStoreReference = DataStoreHandler.get("PlayerSaves"),
-})
-
-local affectedPlayers = { "12345", "67890", "11111", "99999" }
-
-for _, userId in ipairs(affectedPlayers) do
-    local ok, err = controller:Update(userId, function(data)
-        if type(data.Coins) == "number" and data.Coins < 0 then
-            data.Coins = 0
-        end
-        return data
-    end)
-
-    if not ok then
-        warn("Patch failed for Player_" .. userId .. ":", err)
+for _, entry in ipairs(entity._privateProperties._versionHistory) do
+    print("v" .. entry.Version, entry.Time)
+    for key, diff in pairs(entry.Changes) do
+        print("  ", key, diff.From, "->", diff.To)
     end
-
-    task.wait(8) -- respect the 7-second write throttle per key
 end
-
-print("Patch complete")
 ```
 
-> [!TIP]
-> `Update` uses `UpdateAsync` internally, which is atomic. The `mutateFn` may be called multiple times on contention — ensure it is pure and deterministic.
+### Example 2: Abort on stale read
 
----
+```lua
+local seenVersion = entity.Version
+local newState = "Flee"
 
-## 📊 Schema Change Matrix
+-- expensive decision-making here ...
 
-| Change Type | Strategy | `Deserialize` override? | Data at risk? |
-| :--- | :--- | :--- | :--- |
-| Add new field, static default | Schema `Default` field | ❌ No | No |
-| Add new field, computed default | `Deserialize` migration | ✅ Yes | No |
-| Rename field | `Deserialize` migration | ✅ Yes | Yes if skipped |
-| Remove field | None (framework drops it) | ❌ No (optional cleanup) | Until next `Save` |
-| Change type | `Deserialize` migration | ✅ Yes | Yes if skipped |
-| Restructure nested table | `Deserialize` migration | ✅ Yes | Yes if skipped |
-| Split one field into many | `Deserialize` migration | ✅ Yes | Yes if skipped |
-| Merge many fields into one | `Deserialize` migration | ✅ Yes | Yes if skipped |
+if entity.Version ~= seenVersion then
+    return false, "StateChangedWhileThinking"
+end
 
----
+entity.State = newState
+return entity:UpdateEntity()
+```
 
-## ✅ Best Practices
+### Example 3: Use versioned replication for UI
 
-- **Use `_schemaVersion` if your schema evolves rapidly.** Embedding an explicit version number in serialised data makes migration dispatch unambiguous and avoids heuristic field-presence checks becoming tangled over many game versions.
-- **Write migrations before deploying schema changes.** Deploy the updated entity module (with the new schema + migration in `Deserialize`) before any code that writes the new schema. This ensures `Load` can always handle both old and new data shapes.
-- **Test migrations with synthetic `data` tables.** In a unit test, construct a fake `data` table representing a v1 save and call `entity:Deserialize(data)` directly. Assert that the resulting entity state matches your expectations — no DataStore required.
-- **Preserve `meta` across `Update` calls.** `EntityPersistence:Update` re-encodes the envelope and preserves the existing `meta` field. Never overwrite `meta` inside a `mutateFn` unless you explicitly intend to.
-- **Document your `_schemaVersion` history.** Keep a comment block above `Serialize`/`Deserialize` listing what changed at each version bump.
-
-## ❌ Anti-Patterns
-
-- **Deploying a type change without a `Deserialize` migration.** Old-type values will be silently discarded by the schema validator on load. Players lose data. Always write the transform first.
-- **Bumping `version` in the envelope via `encodePayload` — the framework ignores it.** The envelope `version` field is always written as `1` by the framework. Use `_schemaVersion` embedded in `data` if you need version dispatch.
-- **Writing to `data.Level = nil` before confirming it exists.** Setting a non-existent field to `nil` in Lua is harmless, but setting it after already setting `data.Experience` means you can't guard correctly on the second migration pass.
-- **Running a `for ... Update` loop without `task.wait(8)` between iterations.** `Update` calls `UpdateAsync`, which is throttled at 7 seconds per key. Without the delay, subsequent keys on the same DataStore partition may hit budget limits.
-- **Nesting migrations inside `if v == 1 then ... elseif v == 2 then ... end` without chaining.** A player who skipped from v1 to v3 (never logged in during v2) won't pass the `v == 2` branch. Use `v < 2`, `v < 3` chains so all intermediate migrations fire.
-
----
-
-## 🚨 Common Mistakes
-
-1. **`version` field in envelope vs `_schemaVersion` in data** — The envelope `version` (always `1`) and a user-defined `_schemaVersion` embedded in `data` are different things. The framework never auto-increments the envelope `version`. If you read `data.version` expecting a migration discriminator, you'll always get `nil` (it's one level up in the envelope, not in `data`). Put your version number inside `data` explicitly.
-
-2. **Migration fires twice** — A migration that isn't guarded by an absence check (e.g. `if data.Level ~= nil and data.Experience == nil`) will convert the same value twice if a player saves mid-session (first `Load` converts it, then a later `Load` after a crash-save tries again). Always guard by checking the *target* field is absent.
-
-3. **Missing `self.Super:Deserialize(data)`** — Overriding `Deserialize` without calling the base implementation means schema validation and property assignment never happen. The entity loads empty even though the data is correct. Always end your override with `self.Super:Deserialize(data)`.
-
-4. **Removing a schema field and reusing its name for a different type** — If you had `Level: number` in v1, removed it in v2, and add `Level: string` in v3, old saves that still contain `Level` (a number) will fail the type check in v3's schema validator. Treat removed field names as permanently retired until all saves have been written at the new schema version.
-
-5. **Patching live players with `Update`** — `EntityPersistence:Update` calls `UpdateAsync` on the DataStore. If a player is online and their save is being actively written by the server via `SaveState`, there is a race condition. Run batch patch scripts during a maintenance window or limit them to known-offline player IDs.
-
-6. **No `task.wait` between `Update` calls in a batch** — `UpdateAsync` is subject to the same 7-second per-key throttle as `SetAsync`. In a batch loop, add `task.wait(8)` between each key, or group keys from different players (each key has its own throttle window).
+```lua
+function HealthBarEntity:ApplyChanges(changes)
+    if changes.Health ~= nil then
+        self.Context.Bar.Size = UDim2.fromScale(changes.Health / self.MaxHealth, 1)
+        self.Context.VersionLabel.Text = "v" .. tostring(self.Version)
+    end
+end
+```
 
 ---
 
 ## 🔗 See Also
 
-- [API: EntityPersistence](API-EntityPersistence) — `Save`, `Load`, `Update`, `Delete` method reference and envelope schema
-- [API: DataStoreHandler](API-DataStoreHandler) — low-level DataStore wrapper, throttle, and retry configuration
-- [API: BaseEntity](API-BaseEntity) — `Serialize`, `Deserialize`, and `Persist` schema flag
-- [API: Settings](API-Settings) — `DataStore.DataStoreName`, `DataStore.KeyPrefix`, `DataStore.PersistenceEnabled`
-- [FAQ](FAQ) — common persistence questions
+- [Replication Pipeline](Replication-Pipeline) — packet `_v`, stale-packet rejection, snapshot replay
+- [API: EntityPersistence](API-EntityPersistence) — persistence envelope and `UpdateAsync`
+- [API: DataStoreHandler](API-DataStoreHandler) — raw DataStore retry surface
+- [Pooling Strategy](Pooling-Strategy) — pooled reuse resets version state

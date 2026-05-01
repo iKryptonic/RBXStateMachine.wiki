@@ -1,347 +1,286 @@
 # Frequently Asked Questions
 
-Common questions and troubleshooting patterns for RBXStateMachine.
+Common questions about the current RBXStateMachine runtime, with answers grounded in the source code rather than older snippets.
 
 ---
 
-## 🚀 Setup & Initialization
+## 1. Setup and boot
 
-### Q: What is the minimum code to get the framework running?
+### Q: What is the minimum code to start the framework?
 
-**Server:**
+**Server**:
+
 ```lua
-local FSM = require(game:GetService("ReplicatedStorage").RBXStateMachine)
-FSM.Orchestrator:RegisterComponents()
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Orchestrator = require(ReplicatedStorage:WaitForChild("Orchestrator"))
+
+Orchestrator:RegisterComponents()
 ```
 
-**Client:**
+**Client**:
+
 ```lua
-local FSM = require(game:GetService("ReplicatedStorage").RBXStateMachine)
-FSM.Orchestrator:RegisterComponents()
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Orchestrator = require(ReplicatedStorage:WaitForChild("Orchestrator", 30))
+
+Orchestrator:RegisterComponents()
 ```
 
-That's it. The Orchestrator auto-discovers modules from `ReplicatedStorage/Entity/` and `ReplicatedStorage/StateMachine/`.
+In this repository's default Rojo project, the framework module is `ReplicatedStorage.Orchestrator`.
+
+### Q: Is the framework still `ReplicatedStorage.RBXStateMachine`?
+
+Not in this repo's current default mapping. The source-of-truth path is:
+
+```text
+ReplicatedStorage.Orchestrator
+```
+
+### Q: Do I need to start the scheduler manually?
+
+Not in the normal bootstrap path. `Orchestrator:RegisterComponents()` initializes the scheduler and calls:
+
+```lua
+Orchestrator.Scheduler:Start()
+```
+
+It also schedules `GlobalStateMachineHeartbeat` after disabling the base FSM internal loop.
+
+### Q: Do I pass folders or registries into `RegisterComponents()`?
+
+No. The current public usage is simply:
+
+```lua
+Orchestrator:RegisterComponents()
+```
 
 ---
 
-### Q: Do I need to start the Scheduler?
+## 2. Discovery and registration
 
-Only if you use it. The Scheduler is **not** auto-started. State machines run on their own centralized `RunService.Heartbeat` loop and do not depend on the Scheduler.
+### Q: Where do I put Entity and StateMachine modules?
 
-```lua
--- Only if you call Scheduler:Schedule(...)
-shared.FSM.Scheduler:Start()
-```
+Recommended:
 
-See: [Scheduler API](API-Scheduler), [Production Readiness](Production-Readiness)
-
----
-
-### Q: Where do I put my Entity and StateMachine modules?
-
-```
+```text
 ReplicatedStorage/
 ├── Entity/
-│   ├── DoorEntity.luau
-│   └── NPCEntity.luau
 └── StateMachine/
-    ├── DoorAI.luau
-    └── NPCAI.luau
 ```
 
-The built-in Factory auto-discovers all ModuleScripts in these folders. No manual registration is needed.
+But the current factory actually scans all game descendants for supported alias names.
 
-See: [Getting Started](Getting-Started), [Registration Guide](Registration-Guide)
+### Q: Can I use custom folder locations?
+
+Yes, as long as the folder **name** matches a supported alias:
+
+- Entity side: `Entity`, `Entities`
+- FSM side: `StateMachine`, `StateMachines`, `SM`, `FSM`
+
+The location can vary; the folder name must match.
+
+### Q: Do I still manually require each class after boot?
+
+No. The factory requires and compiles discovered `ModuleScript`s automatically.
+
+### Q: What must a component module return?
+
+A table definition describing the class.
+
+For entities, that usually includes `Name`, `Schema`, and methods such as `GetContext` / `ApplyChanges`.
+For FSMs, that usually includes `Name`, `ValidStates`, `InitialState`, and `RegisterStates`.
 
 ---
 
-### Q: Can I use custom folders instead of ReplicatedStorage/Entity and /StateMachine?
+## 3. State machine behavior
 
-Not without forking the Factory. The current framework hard-codes those discovery paths.
+### Q: Does `CreateStateMachine()` auto-start the machine?
 
----
-
-## 🧠 State Machines
-
-### Q: How do I pass data to a state machine?
-
-Use the `Context` parameter when creating the state machine. Context values are accessible directly on the FSM via [Context Shadowing](API-BaseStateMachine):
+Yes, by default. The current factory auto-starts the new machine unless you pass:
 
 ```lua
-local fsm = Orchestrator.CreateStateMachine({
-    StateMachineClass = "GuardAI",
-    Context = { Entity = myEntity, PatrolRadius = 50 }
-})
-
--- Inside GuardAI states:
-function GuardAI:RegisterStates()
-    self:AddState("Patrol", function(fsm)
-        print(fsm.PatrolRadius)  -- 50 (resolved via Context)
-        print(fsm.Entity.Name)   -- Entity reference
-    end)
-end
+AutoStart = false
 ```
 
-See: [Best Practices - Context Pattern](Best-Practices)
+### Q: When should I still call `:Start()` manually?
+
+When you intentionally created the FSM with `AutoStart = false`, or when you instantiated a child/new machine outside the usual factory helpers and need to control the exact first state yourself.
+
+### Q: What's the difference between `ScheduleTransition`, `Timeout`, `Transitions[].Condition`, and `WaitSpan`?
+
+- `ScheduleTransition` → one-shot delayed exit from the current state
+- `Timeout` + `OnTimeout` → state-owned deadline
+- `Transitions[].Condition` → reactive branching checked during `_Update`
+- `WaitSpan` → delayed same-state re-entry / polling pattern
+
+### Q: My FSM seems stuck. What should I check first?
+
+Check, in order:
+
+1. did the machine actually get created?
+2. is `GlobalStateMachineHeartbeat` running?
+3. is the current state legal and registered?
+4. did the state schedule or trigger an exit?
+5. is the bug actually in the wrong context (client vs server)?
+
+ServiceManager `FSM`, `TASKS`, and `CONSOLE` are the fastest places to verify those.
+
+### Q: Does `WaitSpan` delay any transition?
+
+It is most useful for delayed same-state re-entry/self-loop patterns. Use `ScheduleTransition()` instead for straightforward fixed exits.
 
 ---
 
-### Q: What's the difference between a function state and a StateObject?
+## 4. Entity behavior
 
-**Function state** (simple, one-shot):
-```lua
-self:AddState("Initialize", function(fsm)
-    fsm.Entity.IsReady = true
-    fsm.Entity:UpdateEntity()
-    fsm.State = "Idle"
-end)
-```
+### Q: Why does `UpdateEntity()` return false?
 
-**StateObject** (rich lifecycle):
-```lua
-self:AddState("Patrol", {
-    OnEnter = function(fsm)
-        -- Runs once on state entry
-    end,
-    OnHeartbeat = function(fsm, dt)
-        -- Runs every frame while in this state
-    end,
-    OnLeave = function(fsm)
-        -- Cleanup when leaving this state
-    end,
-    Transitions = {
-        { TargetState = "Chase", Condition = function(fsm) return fsm.Entity.TargetVisible end }
-    }
-})
-```
+The current `BaseEntity` fast-fails when:
 
-Use function states for simple transitions. Use StateObjects for ongoing behavior with per-frame logic and cleanup.
+- the entity is invalid/destroyed
+- the entity is locked by another caller
+- there are no pending changes
+- the entity is not mutable
 
-See: [BaseStateMachine API](API-BaseStateMachine), [Types - StateObject](API-Types#stateobject)
+### Q: What makes an entity mutable?
 
----
-
-### Q: My FSM seems "stuck" — OnHeartbeat isn't firing. What's wrong?
-
-Common causes:
-1. **Never called `:Start()`** — the FSM won't tick until started.
-2. **State function didn't transition** — if using a function state (not StateObject), the function runs once and the FSM waits until you call `ChangeState` or set `fsm.State`.
-3. **FSM already finished/failed/cancelled** — check `fsm.IsActive`.
-
-See: [Debugging - Stuck FSM](Debugging)
-
----
-
-### Q: How does WaitSpan work exactly?
-
-Setting `fsm.WaitSpan = N` before `fsm.State = "X"` delays the transition by `N` seconds. The WaitSpan value is consumed immediately (reset to 0) once the delay is scheduled. If you call `ChangeState` again before the delay fires, the previous delayed transition is cancelled (via transition token invalidation).
+Declare:
 
 ```lua
-fsm.WaitSpan = 2       -- Wait 2 seconds...
-fsm.State = "Attack"   -- ...before transitioning to Attack
--- WaitSpan is now 0
+Mutable = true
 ```
 
-See: [BaseStateMachine API - WaitSpan](API-BaseStateMachine)
+in the entity definition if the entity is expected to commit staged changes via `UpdateEntity()`.
+
+### Q: What belongs in schema versus context?
+
+- **Schema** → authoritative, validated game state
+- **Context** → runtime references like `Instance`, `Humanoid`, `Animator`, or other non-replicated helpers
+
+### Q: Why didn't the client reflect my server entity change?
+
+Check all of these:
+
+- field marked `Replicate = true`
+- server actually called `UpdateEntity()`
+- `ApplyChanges()` handles the field
+- versioning is not stale on the client
+- update is visible in ServiceManager `NETWORK` / `ENTITY`
 
 ---
 
-## 🛡️ Entities
+## 5. ServiceManager and debugging
 
-### Q: Why does UpdateEntity() return false?
+### Q: Where does ServiceManager run?
 
-`UpdateEntity()` is a fast-fail API. It returns `false` (and logs an error) when:
-- The entity has been destroyed (`IsValid == false`)
-- The entity is locked by a different caller (lock mismatch)
-- There are no pending/staged changes
-- The entity is immutable (no `ApplyChanges` override)
-
-See: [BaseEntity API - UpdateEntity](API-BaseEntity)
-
----
-
-### Q: What does "immutable entity" mean?
-
-By default, entities are treated as immutable unless you override the `ApplyChanges` method. If you try to call `UpdateEntity()` on an entity without `ApplyChanges`, it logs an error and returns `false`. This prevents headless (schema-only) entities from accidentally performing authoritative commits.
+On the **client**. You start it from a client script with:
 
 ```lua
--- Must override ApplyChanges to make entity mutable:
-function MyEntity:ApplyChanges(changes)
-    -- React to committed changes here
-end
+Orchestrator:StartServiceManager()
 ```
 
-See: [BaseEntity API - ApplyChanges](API-BaseEntity)
+### Q: Can it inspect server state?
+
+Yes. Switch the dashboard to `server` context. The client fetches server snapshots and polls periodically.
+
+### Q: What tabs exist right now?
+
+The current dashboard exposes these root tabs:
+
+- `TASKS`
+- `FSM`
+- `ENTITY`
+- `NETWORK`
+- `DATASTORE`
+- `INSIGHTS`
+- `CONSOLE`
+- `LOGS`
+- `PROFILER`
+
+### Q: What console commands are built in?
+
+Current built-ins include:
+
+- `help`
+- `clear`
+- `echo`
+- `version`
+- `mode`
+- `tasks`
+- `fsm`
+- `entities`
+- `network`
+- `ds`
+- `perf`
+- `switch`
 
 ---
 
-### Q: How do I clean up connections and resources?
+## 6. Testing and examples
 
-Use `self:Manage(object)` to register disposables for automatic cleanup:
+### Q: Where are the automated tests?
+
+Current source-of-truth automated tests live in:
+
+```text
+FSM/Orchestrator/ServiceManager/Tests
+```
+
+with `RunAllTests.luau`, `TestRunner.luau`, and `Specs/*.spec.luau`.
+
+### Q: Are the example files still useful?
+
+Yes, but read them as examples, not perfect production templates.
+
+Important current-runtime notes:
+
+- add `Mutable = true` to example entities that commit with `UpdateEntity()`
+- manual `:Start()` after `CreateStateMachine()` is often redundant now because auto-start is the default
+
+### Q: What is the easiest end-to-end demo in the repo?
+
+Use:
+
+- `test/main.server.luau`
+- `test/Client.client.luau`
+
+Those boot the framework and ServiceManager with almost no extra setup.
+
+---
+
+## 7. Performance and production
+
+### Q: What scheduler frame budget does the repo default to?
+
+`Core/Settings.luau` currently sets:
 
 ```lua
-local conn = workspace.Part.Touched:Connect(function() end)
-self:Manage(conn)  -- Auto-disconnected on entity/FSM Destroy()
+FrameBudget = 0.015
 ```
 
-`Manage()` supports: `Instance`, `RBXScriptConnection`, tables with `:Destroy()`, and bare functions.
+### Q: How does `Replication.RateLimit` work?
 
-Cleanup runs on `Destroy()`, **not** on state transitions. For per-state cleanup, use StateObject's `OnLeave`.
+In the current factory logic, it behaves like **updates per second** because the send interval is calculated as `1 / RateLimit`.
 
-See: [Best Practices - Cleanup](Best-Practices), [BaseEntity - Manage](API-BaseEntity)
+### Q: Should I ship ServiceManager in production?
 
----
+Usually no. Treat it as a development/staging tool unless you have a very deliberate reason to expose it.
 
-### Q: How does replication work?
+### Q: What is the fastest production hardening win?
 
-1. Mark schema fields with `Replicate = true` in your entity definition.
-2. Call `UpdateEntity()` on the server to commit changes.
-3. The Orchestrator automatically sends only the changed (delta) fields to all connected clients.
-4. On the client, `ApplyChanges(changes)` is called with the replicated delta.
+These three usually matter most:
 
-Clients are a **read-only mirror**. They cannot call `UpdateEntity()`.
-
-See: [Architecture](Architecture), [API-Orchestrator - Replication](API-Orchestrator)
+- minimize replicated fields
+- choose FSM priorities intentionally
+- connect `Failed` handlers and log real error boundaries
 
 ---
 
-## 💾 Persistence
+## Related guides
 
-### Q: How do I save entity data?
-
-Set `Persistent = true` when creating the entity:
-
-```lua
-local entity = Orchestrator.CreateEntity({
-    EntityClass = "PlayerData",
-    EntityId = tostring(player.UserId),
-    Context = { Instance = playerModel },
-    Persistent = true,
-    PersistenceKey = "Player_" .. player.UserId
-})
-```
-
-Only schema fields marked `Persist = true` are saved. Auto-save triggers on each successful `UpdateEntity()` commit and on `DeleteEntity()`.
-
-See: [EntityPersistence API](API-EntityPersistence), [Versioning](Versioning)
-
----
-
-### Q: How do I handle schema changes without losing data?
-
-Use the **Default Value Strategy** for new fields (missing data uses the schema default) or override `Deserialize` for reshaping existing data:
-
-```lua
-function MyEntity:Deserialize(data)
-    if data.Level and not data.Experience then
-        data.Experience = data.Level * 1000
-        data.Level = nil
-    end
-    self.Super:Deserialize(data)
-end
-```
-
-See: [Versioning & Migrations](Versioning)
-
----
-
-## 📡 Networking
-
-### Q: Are entity commands secure?
-
-**No — not by default.** `RegisterEntityCommandCallback` handlers are **not** permission-checked by the framework. You must validate the `Player`, arguments, and entity state in every handler:
-
-```lua
-Orchestrator.RegisterEntityCommandCallback(entityId, "Open", function(player, ...)
-    -- YOU must validate:
-    if not isNearDoor(player, entityId) then return end
-    if not canPlayerOpen(player) then return end
-    -- Safe to proceed
-    local entity = Orchestrator.GetEntity(entityId)
-    entity.IsOpen = true
-    entity:UpdateEntity()
-end)
-```
-
-See: [Production Readiness](Production-Readiness)
-
----
-
-### Q: What's the difference between ServerCommandEntity and ServerRequest?
-
-| | `ServerCommandEntity` | `ServerRequest` |
-|---|---|---|
-| **Direction** | Client → Server | Client → Server → Client |
-| **Yielding** | No (fire-and-forget) | Yes (waits for response) |
-| **Return value** | None | Server handler's return value |
-| **Use case** | Actions (open door, attack) | Queries (get inventory, check price) |
-
-> [!NOTE]
-> There is also `ServerRequestAsync` which is fire-and-forget (non-yielding) variant of `ServerRequest`.
-
-See: [Orchestrator API - Networking](API-Orchestrator)
-
----
-
-## ⚡ Performance
-
-### Q: How many entities/state machines can I run?
-
-The framework is designed for hundreds of concurrent entities. Key performance strategies:
-- **Scheduler frame budgeting** for background tasks
-- **Centralized Heartbeat loop** for all FSMs (not per-instance connections)
-- **Delta replication** (only changed fields are sent)
-- **Entity pooling** (`PoolEntity` / `CreateEntity` with pooling) for recycling
-
-See: [Scheduler API](API-Scheduler), [Architecture - Performance](Architecture)
-
----
-
-### Q: When should I use the Scheduler vs. direct RunService connections?
-
-| Use Scheduler for... | Use direct RunService for... |
-|---|---|
-| Non-critical background work | Frame-critical visual updates |
-| Batch processing large datasets | Player input handling |
-| Periodic tasks (auto-save, analytics) | Camera/animation updates |
-| Tasks that can tolerate being deferred | Anything requiring every-frame consistency |
-
-State machines already have their own Heartbeat loop — you don't need to schedule FSM ticks.
-
-See: [Scheduler API](API-Scheduler), [Best Practices](Best-Practices)
-
----
-
-## 🐛 Common Errors
-
-### "attempt to index nil (shared.Entity)"
-**Cause:** You're requiring an implementation module before `RegisterComponents()` has run.
-**Fix:** Always call `Orchestrator:RegisterComponents()` first.
-
-### "Entity is immutable — override ApplyChanges"
-**Cause:** Calling `UpdateEntity()` on an entity class without an `ApplyChanges` method.
-**Fix:** Add an `ApplyChanges(changes)` override to your entity implementation.
-
-### "Lock mismatch"
-**Cause:** Calling `UpdateEntity(callerId)` with a different ID than the one used in `AcquireLock`.
-**Fix:** Ensure the same `callerId` string is used for both `AcquireLock` and `UpdateEntity`.
-
-### "Throttled" from DataStore
-**Cause:** Writing to the same key within 7 seconds.
-**Fix:** Reduce save frequency or batch updates.
-
----
-
-> [!TIP]
-> Can't find your answer? Check the [Debugging](Debugging) page for advanced diagnostic strategies, or the [Glossary](Glossary) for term definitions.
-
----
-
-## 🔗 See Also
-
-- [Debugging](Debugging) — advanced diagnostic strategies, Logger usage, and ServiceManager panel
-- [Glossary](Glossary) — definitions for every framework term
-- [Best Practices](Best-Practices) — patterns that prevent the issues covered here
-- [Production Readiness](Production-Readiness) — pre-launch checklist and security hardening
-- [Migration Guide](Migration-Guide) — breaking changes and upgrade steps between versions
-- [API: Logger](API-Logger) — structured log output and history retrieval
+- [Getting Started](Getting-Started)
+- [Registration Guide](Registration-Guide)
+- [Best Practices](Best-Practices)
+- [Debugging](Debugging)
+- [Tests](Tests)
+- [Production Readiness](Production-Readiness)

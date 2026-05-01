@@ -1,220 +1,285 @@
-# Testing & Validation
+# Tests
 
-> **Current Status**: The test suite is under development. This page documents the testing strategy and patterns.
+How the current automated test suite actually works, where it lives, and how to add useful regression coverage.
 
-<details>
-<summary>🔰 <b>Beginner: Why testing matters for game frameworks</b></summary>
-
-**Without tests**:
-```lua
--- You make a change to BaseEntity
-function BaseEntity:UpdateEntity()
-    -- Oops, you broke replication
-end
-
--- 3 weeks later in production:
--- "Why aren't doors syncing to clients anymore?!"
-```
-
-**With tests**:
-```lua
--- Make the same change
-function BaseEntity:UpdateEntity()
-    -- ...
-end
-
--- Run tests immediately:
--- ❌ FAILED: EntityReplication test
---    Expected: Client received update
---    Got: nil
-
--- You catch the bug before shipping!
-```
-
-**Benefits**:
-- Catch regressions early
-- Safe refactoring (if tests pass, behavior is preserved)
-- Documentation (tests show how the API should be used)
-</details>
-
-<details>
-<summary>💡 <b>Intermediate: Testing strategy for game code</b></summary>
-
-RBXStateMachine should use a layered testing approach:
-
-**Unit tests** (fast, isolated):
-- Test individual components in isolation
-- Mock dependencies (fake DataStore, fake RemoteEvents)
-- Example: Does `BaseEntity:UpdateEntity()` stage changes correctly?
-
-**Integration tests** (realistic, slower):
-- Test multiple components working together
-- Use real framework services (Scheduler, Orchestrator)
-- Example: Does creating an entity + FSM + running scheduler execute state logic?
-
-**E2E tests** (full workflow):
-- Test complete user scenarios
-- Server + Client interaction
-- Example: Does changing entity.Health on server update client UI?
-
-**Trade-off**: Unit tests are fast but less realistic. E2E tests are realistic but slow.
-</details>
+> [!IMPORTANT]
+> The real automated tests in this repository live under `FSM/Orchestrator/ServiceManager/Tests`, not `FSM/Tests`.
 
 ---
 
-## 🧪 Test Suite Status
+## 1. Current test layout
 
-The framework comes with test fixtures and utilities in the `FSM/Tests/` folder for manual validation:
+Source-of-truth paths:
 
-- **Unit Tests**: Individual component behavior validation
-- **Integration Tests**: Multi-component interaction verification  
-- **E2E Tests**: Full server-client workflows
-- **Fixtures**: Mock entities (DummyEntity, DummyFSM) and test registries
-- **Mocks**: Mock helpers for DataStore and other services
-
-### Running Manual Tests
-
-To validate the framework in your project:
-
-1. **Create a test script** (ServerScript in workspace)
-2. **Initialize the framework** with test registries
-3. **Execute test scenarios** and verify outputs
-4. **Check logs** for any errors or unexpected behavior
-
-Example:
-```lua
--- ManualTest.server.luau
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local FSM = require(ReplicatedStorage.RBXStateMachine)
-
--- Install fixtures into ReplicatedStorage/Entity and /StateMachine
-local FixturesSetup = require(FSM.Tests.Fixtures.Setup)
-local result = FixturesSetup.Install()
-assert(result.Ok, result.Reason)
-
--- Initialize (will compile registries from ReplicatedStorage/Entity and /StateMachine)
-FSM.Orchestrator:RegisterComponents()
-
--- Create test entities
-local testEntity = FSM.Orchestrator.CreateEntity({
-	EntityClass = "DummyEntity",
-	Context = { Instance = Instance.new("Folder") },
-})
-
--- Verify behavior
-assert(testEntity.Active == true, "Entity should be active")
-print("✓ Manual test passed")
+```text
+FSM/Orchestrator/ServiceManager/Tests/
+├── Mocks/
+├── Specs/
+├── Helpers/
+├── TestRunner.luau
+└── RunAllTests.luau
 ```
+
+The repository currently contains **18** `*.spec.luau` files under `Specs/`.
+
+### What lives where
+
+- **`TestRunner.luau`** → the lightweight in-game spec framework
+- **`RunAllTests.luau`** → loads each spec module once, then executes the registered suite tree
+- **`Specs/*.spec.luau`** → actual tests
+- **`Mocks/`** → fake orchestrator/Nexus-style helpers for subsystem tests
+- **`Helpers/`** → shared utilities for dashboard and component tests
 
 ---
 
-## 💡 Contributing Tests
+## 2. How the test runner works
 
-When adding new features to the framework, include validation:
+The current runner is a tiny spec framework with:
 
-1. **Create a test scenario** in a separate script
-2. **Document expected behavior** with comments
-3. **Verify on both Server and Client** (for replication)
-4. **Check DataStore integration** (for persistence)
-5. **Validate performance** (especially for Scheduler)
+- `describe(name, fn)`
+- `it(name, fn)`
+- `test(name, fn)` alias
+- `expect(actual)` matchers
+- `register(fn)`
+- `run()`
+- `loadAndRun()`
 
-### Test Organization
+### Core matcher surface
 
-```
-FSM/
-├─ Tests/
-│  ├─ Unit/              ← Individual component tests
-│  ├─ Integration/       ← Multi-component tests
-│  ├─ E2E/               ← Full workflow tests
-│  ├─ Fixtures/          ← Mock entities & registries
-│  ├─ Mocks/             ← Mock services
-│  ├─ TestBase.luau      ← Shared testing utilities
-│  └─ TestRunner.luau    ← Test orchestration
-```
+`expect(...)` currently supports matchers including:
 
----
+- `toEqual`
+- `toBe`
+- `toBeNil`
+- `toBeTruthy`
+- `toBeFalsy`
+- `toBeGreaterThan`
+- `toBeGreaterThanOrEqual`
+- `toBeLessThan`
+- `toBeCloseTo`
+- `toContain`
+- `toHaveProperty`
+- `toHaveLength`
+- `toThrow`
+- `never.<matcher>` negative assertions
 
-## 📝 Writing Validation Code
-
-Create tests by verifying component behavior:
+### Example runner usage
 
 ```lua
--- ValidateBaseEntity.server.luau
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local FSM = require(ReplicatedStorage.RBXStateMachine)
+local TestRunner = require(path.To.TestRunner)
 
-FSM.Orchestrator:RegisterComponents()
-
--- Test 1: Schema validation
-print("Test: Schema validation...")
--- The framework auto-discovers entity modules from ReplicatedStorage/Entity/.
--- For ad-hoc validation, prefer writing a small fixture registry + implementation module,
--- then install it into ReplicatedStorage and call RegisterComponents().
-
--- Example (using existing compiled entity):
-local entity = FSM.Orchestrator.CreateEntity({
-	EntityClass = "DummyEntity",
-	Context = { Instance = Instance.new("Folder") },
-})
-
--- Should work
-entity.Health = 100
-assert(entity.Health == 100, "Should accept valid type")
-
--- Should fail
-local success, error = pcall(function()
-    entity.BadProperty = "invalid"  -- Not in schema
+TestRunner.describe("Math", function()
+    TestRunner.it("adds numbers", function()
+        TestRunner.expect(1 + 1).toEqual(2)
+    end)
 end)
-assert(not success, "Should reject unregistered properties")
 
-print("✓ Schema validation passed")
-
--- Test 2: Replication
-print("Test: Replication...")
-entity.Health = 50
-entity:UpdateEntity()
--- Verify on client via RemoteEvent listeners
-print("✓ Replication test passed")
+local summary = TestRunner.run()
+print(summary.Passed, summary.Failed)
 ```
 
 ---
 
-## 🔍 Validation Checklist
+## 3. How specs are discovered
 
-Before shipping changes:
+`RunAllTests.luau` does exactly two important things:
 
-- [ ] **Unit behavior**: Each component works in isolation
-- [ ] **Integration**: Components work together correctly
-- [ ] **Replication**: Server changes replicate to clients
-- [ ] **Persistence**: DataStore save/load works
-- [ ] **Performance**: Scheduler respects frame budget
-- [ ] **Cleanup**: OnCleanup() releases all connections
-- [ ] **Edge cases**: Destroyed entities, nil values, etc.
+1. finds `script.Parent.Specs`
+2. requires every `ModuleScript` whose name matches `%.spec$`
 
----
+Requiring a spec does **not** immediately run it. Instead, each spec registers its suite/cases with `TestRunner`, and then `TestRunner.loadAndRun()` executes the suite tree.
 
-## 📚 Test Resources
+That means spec files should follow this pattern:
 
-The test infrastructure within `FSM/Tests/` includes:
+```lua
+local TestRunner = require(script.Parent.Parent.TestRunner)
 
-- **Fixtures**: `DummyEntity` and `DummyFSM` — minimal entity/FSM definitions for testing.
-- **Mocks**: Mock helpers for `DataStoreService`, `RemoteEvent`, and other Roblox services.
-- **TestBase**: Shared utilities for setup, teardown, and assertion helpers.
-- **TestRunner**: Manual test orchestration script for running validation suites.
-
-See the [API Types](API-Types) page for the type definitions used in test assertions, and the [API Reference](API-Reference) for method signatures you'll verify against.
+return TestRunner.register(function()
+    TestRunner.describe("MyFeature", function()
+        TestRunner.it("does something important", function()
+            TestRunner.expect(true).toBeTruthy()
+        end)
+    end)
+end)
+```
 
 ---
 
-> [!TIP]
-> Tests don't have to be automated. Manual validation scripts in Studio work great for catching regressions.
+## 4. How to run the suite in Studio
+
+The test runner is designed for in-game execution.
+
+A minimal server-side trigger looks like this:
+
+```lua
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Orchestrator = require(ReplicatedStorage:WaitForChild("Orchestrator"))
+
+Orchestrator:RegisterComponents()
+
+local testsRoot = ReplicatedStorage.Orchestrator.ServiceManager.Tests
+local RunAllTests = require(testsRoot.RunAllTests)
+local summary = RunAllTests.run()
+
+print("Passed:", summary.Passed)
+print("Failed:", summary.Failed)
+```
+
+### Practical ways to run it
+
+- from a temporary Studio test script
+- from a command-bar helper in a development place
+- from a dedicated test bootstrap experience synced with Rojo
 
 ---
 
-## 🔗 See Also
+## 5. What the current suite is good at
 
-- [API: Types](API-Types) — type definitions used in test assertions
-- [API Reference](API-Reference) — method signatures validated by the test suite
-- [Debugging](Debugging) — diagnostic strategies complementary to writing tests
-- [Best Practices](Best-Practices) — patterns that make components easy to test
-- [Examples & Cookbook](Examples) — working patterns whose behavior tests verify
+The current specs are especially valuable for regression-prone framework behavior such as:
+
+- scheduler and dashboard interactions
+- ServiceManager context switching
+- console parsing and UI drill-downs
+- stale data handling
+- entity update/version edge cases
+- state-machine lifecycle rules
+
+The strongest tests in this codebase lock in exact behaviors that are easy to accidentally break during refactors.
+
+---
+
+## 6. Writing a new spec
+
+Add a new file in:
+
+```text
+FSM/Orchestrator/ServiceManager/Tests/Specs/
+```
+
+using a name like:
+
+```text
+MyFeature.spec.luau
+```
+
+### Example
+
+```lua
+local TestRunner = require(script.Parent.Parent.TestRunner)
+local expect = TestRunner.expect
+local describe = TestRunner.describe
+local it = TestRunner.it
+
+return TestRunner.register(function()
+    describe("DoorEntity replication", function()
+        it("tracks changed keys including nil clears", function()
+            local changes = { Color = nil }
+            local changedKeys = { "Color" }
+
+            expect(changedKeys).toContain("Color")
+            expect(changes.Color).toBeNil()
+        end)
+    end)
+end)
+```
+
+### Good spec habits
+
+- keep one behavioral contract per case
+- prefer explicit assertions to “did not error” checks
+- test the exact bug that once happened
+- keep setup light unless you are intentionally writing an integration-style spec
+
+---
+
+## 7. Use mocks instead of full-world boot when possible
+
+The test tree already includes mocks for subsystem-level tests.
+
+This is the preferred approach when you want to test:
+
+- dashboard rendering logic
+- reactive store behavior
+- command handling
+- analytics or navigator decisions
+
+without requiring a full gameplay world.
+
+Mocks make tests:
+
+- faster
+- easier to isolate
+- less dependent on unrelated runtime state
+
+---
+
+## 8. Suggested coverage areas for future specs
+
+If you expand the framework, prioritize tests around:
+
+### Entity behavior
+
+- `Mutable = true` requirement for `UpdateEntity()`
+- schema `Default` fallback behavior
+- `InitialData` merge semantics
+- pooled entity reset semantics
+- version-gap warnings / nil-cleared key tracking
+
+### FSM behavior
+
+- `CreateStateMachine` auto-start behavior
+- `ScheduleTransition` cancellation on state exit
+- `Timeout` single-fire behavior
+- `WaitSpan` same-state re-entry
+- HFSM outcome propagation and cleanup
+
+### Runtime / debugging behavior
+
+- `RequestEntitySnapshot` bootstrap flow
+- client `_pendingUpdates` buffering
+- ServiceManager server polling cadence
+- console command completion
+- analytics rule triggers
+
+---
+
+## 9. Manual smoke tests still matter
+
+The automated specs are strong, but you should still do a short Studio smoke pass for:
+
+- end-to-end replication
+- ServiceManager interaction
+- visual entity updates
+- real-world scheduler load
+
+The easiest smoke setup is still the repository's shipped bootstraps:
+
+- `test/main.server.luau`
+- `test/Client.client.luau`
+
+Those are not the formal automated suite, but they are excellent for verifying the framework is alive in a real Studio session.
+
+---
+
+## 10. Common outdated assumptions to avoid
+
+### Outdated assumption: tests live under `FSM/Tests`
+
+Current source-of-truth automated tests do not.
+
+### Outdated assumption: the test runner is only a future plan
+
+It already exists and is actively used by the spec files.
+
+### Outdated assumption: manual validation is the whole test story
+
+It is not. The repository already contains a real spec framework with suite discovery.
+
+---
+
+## Related guides
+
+- [Debugging](Debugging)
+- [Examples](Examples)
+- [Best Practices](Best-Practices)
+- [Production Readiness](Production-Readiness)

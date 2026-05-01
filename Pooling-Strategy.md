@@ -1,206 +1,318 @@
 # Pooling Strategy
-Reuse entity instances instead of destroying and recreating them, reducing GC pressure and schema validation cost.
+
+How RBXStateMachine recycles entity instances, what actually gets reset on reuse, and when pooling is the right tradeoff.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: This page reflects `FSM/Orchestrator/init.luau` (`PoolEntity`), `FSM/Orchestrator/Core/Factory/init.luau` (pool check in `CreateEntity`), and `FSM/Orchestrator/Core/Factory/Registry.luau` (`PoolEntity`, `GetPooledEntity`, `MAX_POOL_SIZE = 64`).
+> **Audit scope (2026-05):** This page was verified against:
+> - `FSM/Orchestrator/init.luau`
+> - `FSM/Orchestrator/Core/Factory/init.luau`
+> - `FSM/Orchestrator/Core/Factory/Registry.luau`
+> - `FSM/Orchestrator/Core/Factory/BaseEntity.luau`
+>
+> Pooling in RBXStateMachine is **entity-instance reuse**, not destroy-and-recreate. `Orchestrator.PoolEntity(...)` does **not** call `Destroy()` or `Cleanup()`; it invalidates the live entity, unregisters it, and stores the instance in `Registry.EntityPools[className]` for later reuse.
 
 ---
 
 ## 🎯 Overview
 
-Creating a new entity every time you need one is expensive: the factory allocates a table, runs schema validation, wires up signals, and may broadcast a replication event to all clients. For short-lived, high-frequency objects like projectiles, hit effects, or respawning NPCs, this cost accumulates fast.
+Pooling exists to avoid repeatedly allocating identical short-lived entities.
 
-Pooling retains destroyed entity instances in a per-class free list instead of garbage collecting them. When the same class is requested again, the factory returns a recycled instance instead of constructing a fresh one — rewriting only the context and signals, not the full schema.
+Typical fit:
 
-The pool is stored in `Registry.EntityPools`, keyed by class name. Each class has a cap of **64 entries** (`MAX_POOL_SIZE` in `Registry.luau`). Entities returned when the pool is full are not added to the pool — they are simply discarded (and will be garbage collected normally).
+- projectiles,
+- impact VFX,
+- temporary hitboxes,
+- disposable NPC shells with lightweight state.
 
-> [!NOTE]
-> Schema **defaults are not automatically reset** when an entity is recycled. The factory clears the internal `_privateProperties` (`Data`, `Pending`, `_cache`, `Context`, `Version`) but any application-level state your `OnCleanup` method or entity code wrote is your responsibility to reset before the entity is reused.
+Bad fit:
+
+- player-owned entities,
+- persistent entities,
+- anything with heavy external resource ownership that must run `Cleanup()` to stay safe.
+
+The pool is:
+
+- **per entity class** (`Registry.EntityPools[className]`),
+- **LIFO** (`table.remove(pool)`),
+- **capped at 64 entries per class** (`MAX_POOL_SIZE = 64`).
 
 ---
 
-## 📚 Concepts / Patterns
+## 🔄 Pool Flow
 
-### Pattern 1: Entity pooling lifecycle
-
+```mermaid
+flowchart TD
+    A[Live registered entity] --> B[Orchestrator.PoolEntity(entityId)]
+    B --> C[Mark IsValid = false]
+    C --> D[Registry.UnregisterEntity(entityId)]
+    D --> E[Server broadcasts OnEntityPooled]
+    E --> F[Registry.PoolEntity(className, entity)]
+    F --> G[Idle pooled instance]
+    G --> H[Factory.CreateEntity same class]
+    H --> I[Registry.GetPooledEntity(className)]
+    I --> J[Reset internals + increment lifecycle token]
+    J --> K[Apply new Context / InitialData]
+    K --> L[Register entity under new EntityId]
+    L --> M[Wire replication / persistence lifecycle]
+    M --> N[Broadcast OnEntityCreated]
 ```
-alive (registered) → PoolEntity(id) → idle in pool → CreateEntity (same class) → reset + re-registered
-```
 
-**Step by step:**
+---
 
-1. **Pool** — Call `Orchestrator.PoolEntity(entityId)`. The entity is unregistered from `Registry.Entities`, marked `IsValid = false`, and appended to `Registry.EntityPools[className]`. A `"OnEntityPooled"` broadcast is sent to clients.
+## 🔧 Public Entry Points
 
-2. **Wait** — The entity sits in the pool array. No signals fire. No memory is allocated. The instance count stays the same.
+| API | Signature | Source | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Orchestrator.PoolEntity` | `(entityId: string) -> boolean` | `Orchestrator/init.luau` | Remove live entity from registry and push it into the pool |
+| `Registry.PoolEntity` | `(className: string, entity: any) -> ()` | `Registry.luau` | Append to class pool if below cap |
+| `Registry.GetPooledEntity` | `(className: string) -> any?` | `Registry.luau` | Pop last pooled entity for reuse |
+| `Factory.CreateEntity` | `(params: { EntityClass, EntityId?, Context?, Persistent?, PersistenceKey?, InitialData? }) -> any?` | `Factory/init.luau` | Reuses pooled entity before allocating a new one |
 
-3. **Reuse** — Call `Orchestrator.CreateEntity` (or `Factory.CreateEntity`) with the same `EntityClass`. The factory calls `Registry.GetPooledEntity(className)` before constructing a new instance. If a pooled entity is found, it is retrieved via `table.remove` (LIFO).
+---
 
-4. **Reset** — The factory clears `Data`, `Pending`, `_cache`, `Context`, `Version` and `EntityLocked`. Old signals (`StateUpdated`, `Destroyed`) are destroyed and recreated. The new `Context` and `EntityId` are applied. The entity is re-registered.
+## 📋 Exact Pooling Lifecycle
+
+### 1. Pooling a live entity
+
+`Orchestrator.PoolEntity(entityId)` does exactly this:
 
 ```lua
--- Pool an entity when done with it
+local entity = Registry.GetEntity(entityId)
+if not entity then return false end
+
+local className = entity.Name
+entity._privateProperties.IsValid = false
+Registry.UnregisterEntity(entityId)
+
+if RunService:IsServer() then
+    NetworkManager.BroadcastEntityCommand(entityId, "OnEntityPooled")
+end
+
+Registry.PoolEntity(className, entity)
+return true
+```
+
+#### Important consequences
+
+- the entity is removed from the live registry immediately,
+- `IsValid` becomes `false`,
+- server clients receive an `OnEntityPooled` lifecycle command,
+- **no cleanup hooks run**,
+- old references become stale immediately.
+
+---
+
+### 2. Idle pooled state
+
+While sitting in the pool, the instance:
+
+- is not registered in `Registry.Entities`,
+- keeps whatever unmanaged external resources you left attached,
+- keeps its Lua object identity,
+- will be reused only by the **same entity class name**.
+
+Pool selection is last-in-first-out:
+
+```lua
+return table.remove(pool)
+```
+
+So the most recently pooled instance is reused first.
+
+---
+
+### 3. Reuse during `Factory.CreateEntity(...)`
+
+Before constructing a brand-new entity, the factory checks:
+
+```lua
+local pooled = Factory.Registry.GetPooledEntity(entityClassName)
+```
+
+If a pooled entity exists, the factory resets and reuses it instead of calling `EntityClass.new(...)`.
+
+---
+
+## ♻️ What Gets Reset on Reuse
+
+When a pooled entity is reused, `Factory.CreateEntity(...)` performs these resets in order.
+
+| Field / subsystem | Reset behavior |
+| :--- | :--- |
+| `_lifecycleToken` | incremented by `1` |
+| `IsValid` | set to `true` |
+| `Data` | `table.clear(pp.Data)` |
+| `Pending` | `table.clear(pp.Pending)` |
+| `_pendingKeys` | cleared or recreated |
+| `_cache` | cleared |
+| `Context` | cleared, then rebuilt from new params |
+| `Version` | set to `0` unless `InitialData._v` seeds it |
+| `EntityLocked` | cleared |
+| `Persistent` | set from new create params |
+| `_cleanupTasks` | cleared |
+| `_versionHistory` | cleared |
+| `StateUpdated` signal | old signal destroyed, new signal created |
+| `Destroyed` signal | old signal destroyed, new signal created |
+| `Context.EntityId` | overwritten with new entity id |
+| `InitialData` | copied into `Data` before re-registration |
+| `GetContext(...)` output | recomputed and merged back into context |
+
+### What is **not** automatically cleaned up
+
+Pooling does **not** call `Destroy()` or `Cleanup()`. That means these are your responsibility before pooling:
+
+- active `RBXScriptConnection`s not stored in `_cleanupTasks`,
+- `Instance`s still parented into the DataModel,
+- side tables / registries held outside the entity,
+- custom raw fields attached outside schema/context,
+- anything your `Cleanup()` override would normally release.
+
+> [!CAUTION]
+> `_cleanupTasks` is **cleared without being executed** during reuse. If you added connections/instances with `entity:Manage(...)` and then pooled instead of destroying, those managed resources do not get auto-disposed.
+
+---
+
+## 🪪 Lifecycle Token
+
+Every entity instance carries a private `_lifecycleToken`.
+
+### Why it exists
+
+When the factory wires replication and destroy listeners, it captures the token from the current “life” of the entity. Reused pooled entities increment the token before getting rewired.
+
+Old callbacks check the token:
+
+```lua
+if entity._privateProperties._lifecycleToken ~= lifecycleToken then return end
+```
+
+This prevents stale listeners from a previous incarnation from mutating or unregistering the reused instance.
+
+### What it protects
+
+- stale `StateUpdated` replication listeners,
+- stale deferred persistence saves,
+- stale destroy callbacks from the old life.
+
+### What it does **not** protect
+
+- your own external tables holding the stale entity reference,
+- unmanaged `task.spawn` / `task.delay` closures that never check `IsValid`,
+- external physics/network systems you forgot to detach.
+
+---
+
+## 🤔 When to Pool vs Create Fresh
+
+| Situation | Recommendation | Why |
+| :--- | :--- | :--- |
+| Projectile / VFX / temporary hitbox | **Pool** | High churn, homogeneous schema, short lifetime |
+| Short-lived NPC shell with explicit teardown method | **Pool** | Repeated spawn/despawn cost can dominate |
+| Player entity | **Create fresh** | Player-specific state leakage risk is too high |
+| Persistent entity (`Persistent = true`) | **Create fresh** | Pool reset + persistence load ordering is harder to reason about |
+| Entity with heavy `Cleanup()` side effects | **Create fresh** unless you manually teardown first | Pooling skips `Cleanup()` entirely |
+| Unique boss / singleton system entity | **Create fresh** | No reuse benefit |
+| Entity carrying live `Instance` trees / joints / attachments | **Usually create fresh** or explicitly detach first | Easy to leak workspace state |
+
+---
+
+## ⚠️ Failure Modes and Edge Cases
+
+### `Orchestrator.PoolEntity(...)`
+
+| Case | Result |
+| :--- | :--- |
+| entity id not found | returns `false` |
+| pool already full (`64`) | entity is dropped on the floor after unregistering; not re-added to pool |
+| called on client via replicated `OnEntityPooled` | works locally because broadcast is server-gated |
+
+### Pool capacity overflow
+
+`Registry.PoolEntity` simply returns when the pool is full:
+
+```lua
+if #Registry.EntityPools[className] >= MAX_POOL_SIZE then
+    return
+end
+```
+
+That means overflow instances are **not** kept for reuse.
+
+### You cannot “destroy then pool” with the public API
+
+Once `entity:Destroy()` runs, the entity is invalidated and unregistered. A later `Orchestrator.PoolEntity(entityId)` will fail because the entity is no longer in the registry.
+
+If you need custom teardown before pooling, do it in your own method **before** calling `PoolEntity(...)`.
+
+### Reused entity ids are different
+
+A pooled object can come back under a completely different `EntityId`. Never keep the old id or old reference as if it still points to a live entity.
+
+---
+
+## 🚀 Real Code Examples
+
+### Example 1: Pool a bullet after manual teardown
+
+```lua
+local function ReleaseBullet(entityId: string)
+    local bullet = Orchestrator.GetEntity(entityId)
+    if not bullet then
+        return
+    end
+
+    -- Manual teardown because PoolEntity will NOT call Cleanup().
+    if bullet.Context and bullet.Context.Part then
+        bullet.Context.Part.Parent = nil
+    end
+
+    Orchestrator.PoolEntity(entityId)
+end
+```
+
+### Example 2: Reuse happens automatically on the next create
+
+```lua
+local bullet = Orchestrator.CreateEntity({
+    EntityClass = "BulletEntity",
+    EntityId = "Bullet_001",
+    Context = {
+        OwnerId = script.Name,
+        SpawnCFrame = CFrame.new(),
+    },
+})
+
+-- ... later ...
 Orchestrator.PoolEntity("Bullet_001")
 
--- Next CreateEntity call for the same class retrieves the pooled instance
-local bullet = Orchestrator.CreateEntity({
-    EntityClass = BulletEntity,
-    EntityId    = "Bullet_002",
-    Context     = { Direction = Vector3.new(0, 0, 1), Speed = 100 },
-})
--- bullet is the previously pooled instance, reset and re-registered as "Bullet_002"
-```
-
-### Pattern 2: `MAX_POOL_SIZE` overflow
-
-Each class pool holds at most **64 entities** (defined as `MAX_POOL_SIZE` in `Registry.luau`). If `PoolEntity` is called when the pool is already full, the call is a no-op — the entity is not added and is released to the garbage collector.
-
-```lua
--- If you pool 65 BulletEntity instances, the 65th is silently dropped.
--- This is intentional: large pools waste memory without proportional benefit.
-for i = 1, 65 do
-    Orchestrator.PoolEntity("Bullet_" .. i)
-end
--- Only 64 survive in the pool. Entity 65 is GC'd.
-```
-
-To avoid this, size your active entity population to stay within 64 per class, or restructure into multiple entity classes if you genuinely need more.
-
-### Pattern 3: `Reset` pattern using `ApplyChanges`
-
-Because schema data is **not** auto-reset, define a `Reset()` method on your entity class and call it before reuse — either in `OnCleanup` (called by `Destroy`) or immediately after `CreateEntity` returns.
-
-```lua
-local BulletEntity = {
-    Name = "BulletEntity",
-    Schema = {
-        Direction  = { Type = "Vector3",  Default = Vector3.new(0,0,1), Replicate = true },
-        Speed      = { Type = "number",   Default = 50,                  Replicate = true },
-        HitTarget  = { Type = "Instance", Default = nil,                 Replicate = false },
-        Lifetime   = { Type = "number",   Default = 3,                   Replicate = false },
+-- Next create of the same class reuses the pooled instance.
+local reused = Orchestrator.CreateEntity({
+    EntityClass = "BulletEntity",
+    EntityId = "Bullet_002",
+    Context = {
+        OwnerId = script.Name,
+        SpawnCFrame = CFrame.new(0, 10, 0),
     },
-}
+})
 
-function BulletEntity:Reset()
-    self:ApplyChanges({
-        Direction = Vector3.new(0, 0, 1),
-        Speed     = 50,
-        HitTarget = nil,
-        Lifetime  = 3,
-    })
-end
-
-function BulletEntity:OnCleanup()
-    -- Disconnect physics connections, detach from Workspace
-    if self.Context.RootPart then
-        self.Context.RootPart.Parent = nil
-    end
-end
+print(reused.Context.EntityId) -- Bullet_002
 ```
 
-Then at the call site:
+### Example 3: Guard stale async work
 
 ```lua
-local bullet = Orchestrator.CreateEntity({ EntityClass = BulletEntity, Context = { ... } })
-bullet:Reset()   -- ensure schema fields are at defaults before logic runs
-bullet:ApplyChanges({ Direction = fireDir, Speed = 200 })
-```
+local function StartLifetimeTimer(entity)
+    local myToken = entity._privateProperties._lifecycleToken
 
-### Pattern 4: Pool warmup
-
-Pre-create and immediately pool N entities at server start so the first wave of requests hits the pool instead of the constructor.
-
-```lua
--- In a server Script, before gameplay begins:
-local WARM_COUNT = 30
-
-for i = 1, WARM_COUNT do
-    local e = Orchestrator.CreateEntity({
-        EntityClass = BulletEntity,
-        EntityId    = "BulletWarm_" .. i,
-    })
-    if e then
-        Orchestrator.PoolEntity("BulletWarm_" .. i)
-    end
-end
--- Pool now contains 30 BulletEntity instances ready for instant reuse.
-```
-
----
-
-## 🚀 Examples
-
-### Example 1: Bullet / projectile pool
-
-```lua
--- Fire a bullet
-local function FireBullet(origin: Vector3, direction: Vector3)
-    local id = "Bullet_" .. HttpService:GenerateGUID(false)
-    local bullet = Orchestrator.CreateEntity({
-        EntityClass = BulletEntity,
-        EntityId    = id,
-        Context     = { Origin = origin },
-    })
-    if not bullet then return end
-    bullet:Reset()
-    bullet:ApplyChanges({ Direction = direction, Speed = 250 })
-    -- ... attach part, start physics
-end
-
--- When bullet hits or expires:
-local function DestroyBullet(entityId: string)
-    Orchestrator.PoolEntity(entityId)
-    -- Entity is now idle in the pool, ready for the next shot.
-end
-```
-
-### Example 2: NPC respawn pool
-
-```lua
--- NPC dies → pool the entity; keep the Model in Workspace separately
-local function OnNpcDied(npcEntityId: string)
-    local npc = Orchestrator.GetEntity(npcEntityId)
-    if npc then
-        -- Detach Roblox Model from Workspace before pooling
-        if npc.Context.Model then
-            npc.Context.Model.Parent = nil
+    task.delay(2, function()
+        if not entity._privateProperties.IsValid then
+            return
         end
-        Orchestrator.PoolEntity(npcEntityId)
-    end
-end
+        if entity._privateProperties._lifecycleToken ~= myToken then
+            return -- same Lua object, different pooled lifetime
+        end
 
--- NPC respawn after delay
-local function RespawnNpc(spawnPoint: Vector3)
-    local id = "NPC_" .. tostring(os.time())
-    local npc = Orchestrator.CreateEntity({
-        EntityClass = NpcEntity,
-        EntityId    = id,
-        Context     = { SpawnPoint = spawnPoint },
-    })
-    if npc then
-        npc:Reset()
-        -- Re-attach model to Workspace
-        npc.Context.Model.Parent = game.Workspace
-    end
-end
-```
-
-### Example 3: Hit-effect particle pool
-
-```lua
--- Particle effects are identical — only position differs.
-local function SpawnHitEffect(position: Vector3)
-    local id = "HitFX_" .. HttpService:GenerateGUID(false)
-    local fx = Orchestrator.CreateEntity({
-        EntityClass = HitEffectEntity,
-        EntityId    = id,
-        Context     = { Position = position },
-    })
-    if not fx then return end
-    fx:Reset()
-    fx:ApplyChanges({ Position = position })
-    -- Play particle, then pool after duration
-    task.delay(0.5, function()
-        Orchestrator.PoolEntity(id)
+        Orchestrator.PoolEntity(entity.Context.EntityId)
     end)
 end
 ```
@@ -209,38 +321,26 @@ end
 
 ## ✅ Best Practices
 
-- **Define a `Reset()` method on every pool-able entity class.** Call it immediately after `CreateEntity` returns to guarantee clean state before your logic runs.
-- **Clean up `Instance` children in `OnCleanup`.** If your entity's `Context.RootPart` is parented to `Workspace`, un-parent it before pooling. Pooled entities with live `Instance` children leak Roblox memory.
-- **Pre-warm the pool on server start.** Pre-creating 10–30 instances of high-frequency classes eliminates first-frame spikes.
-- **Use `StoreReference = false` (default).** Do not hold long-lived strong references to pooled entities; the reference is invalidated the moment you call `PoolEntity`.
-- **Keep pool-able entity schemas small.** The factory resets `Data` and `Context` on reuse, but large schemas slow down `ApplyChanges`. Keep replication fields to what is strictly necessary.
-
----
+- **Write an explicit teardown/reset method** for every pooled entity class.
+- **Detach all live `Instance`s before pooling.**
+- **Assume old references are dead immediately after `PoolEntity(...)`.**
+- **Keep pooled schemas small and homogeneous.**
+- **Use pooling only where churn is measurably high.**
+- **Use `_lifecycleToken` checks in delayed/async logic.**
 
 ## ❌ Anti-Patterns
 
-- **Pooling unique entities (e.g., player characters).** Player entities have per-player state that is never safely reset. Pooling them risks leaking player-specific data into the next user. Do not pool entities that own player-sensitive information.
-- **Pooling with un-cleared `Instance` children.** If a pooled entity's `Context.Model` remains parented to `Workspace`, it stays visible (invisible, but physically present) while idle. Always un-parent Roblox Instances in `OnCleanup`.
-- **Leaving stale signal connections on pooled entities.** Any `RunService.Heartbeat` or `player.CharacterAdded` connection created inside the entity and not disconnected in `OnCleanup` will continue firing while the entity is idle in the pool. Use `fsm:Manage(connection)` or explicitly disconnect in `OnCleanup`.
-- **Assuming pooled entity ID is the same after reuse.** The factory assigns a new `EntityId` when it re-registers a pooled entity. Never cache the old ID and use it after calling `PoolEntity`.
-- **Ignoring pool overflow.** Pooling more than 64 instances of a class silently drops the excess. Profile your entity churn rate; if you need more than 64 simultaneous instances, consider splitting into sub-classes.
-
----
-
-## 🚨 Common Mistakes
-
-1. **Calling `PoolEntity` before `Destroy` signals fire** — `PoolEntity` marks the entity invalid but does not call `OnCleanup`. If you want `OnCleanup` to run, call `entity:Destroy()` first, then pool — or ensure `OnCleanup` runs explicitly before `PoolEntity`.
-
-2. **Reading pooled entity data before calling `Reset()`** — The factory clears internal state tables but does not reset schema `Data`. After `CreateEntity` returns a recycled instance, its `Data` fields may contain values from the previous use. Always call `Reset()` first.
-
-3. **Storing pooled entity in a local variable and calling methods after pooling** — Once `PoolEntity` is called, the entity's `IsValid` flag is `false`. Method calls on an invalid entity produce undefined behavior. Release all references at the call site before or immediately after `PoolEntity`.
+- Pooling player entities.
+- Pooling persistent save-backed entities casually.
+- Assuming `Cleanup()` ran.
+- Holding stale entity references in service tables.
+- Ignoring the `64`-instance per-class cap.
 
 ---
 
 ## 🔗 See Also
 
-- [API: Orchestrator](API-Orchestrator)
-- [API: BaseEntity](API-BaseEntity)
-- [Performance Tuning](Performance-Tuning)
-- [Best Practices](Best-Practices)
-- [Glossary](Glossary)
+- [Replication Pipeline](Replication-Pipeline) — lifecycle broadcasts: `OnEntityCreated`, `OnEntityPooled`, `OnEntityDestroyed`
+- [Versioning](Versioning) — pooled reuse resets `Version` and clears `_versionHistory`
+- [API: EntityPersistence](API-EntityPersistence) — persistence timing for pooled vs fresh entities
+- [API: BaseEntity](API-BaseEntity) — `Destroy`, `Manage`, `UpdateEntity`

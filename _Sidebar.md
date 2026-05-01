@@ -1,54 +1,66 @@
+### 🏠 Home
+- [Home](Home)
+
+---
+
 ### 🚀 Getting Started
-*   [Home](Home)
-*   [Installation Guide](Getting-Started)
-*   [5-Minute Quick Start](Quick-Start)
-*   [Examples & Cookbook](Examples)
+- [Getting Started](Getting-Started)
+- [Quick Start](Quick-Start)
+- [Registration Guide](Registration-Guide)
 
 ---
 
-### Core Concepts
-*   [System Architecture](Architecture)
-*   [Hierarchical FSM](Hierarchical-FSM)
-*   [Replication Pipeline](Replication-Pipeline)
-*   [Pooling Strategy](Pooling-Strategy)
-*   [Registration & Implementation](Registration-Guide)
-*   [Glossary & Terminology](Glossary)
+### 🏗️ Architecture
+- [Architecture](Architecture)
+- [Hierarchical FSM](Hierarchical-FSM)
 
 ---
 
-### 🔧 Framework API
-*   [API Cheatsheet](API-Reference)
-*   [Orchestrator](API-Orchestrator)
-*   [BaseStateMachine](API-BaseStateMachine)
-*   [BaseEntity](API-BaseEntity)
-*   [Scheduler & Timing](API-Scheduler)
-*   [ServiceManager](API-ServiceManager)
-*   [Signals & Events](API-Signal)
-*   [Behavior Trees](API-BehaviorTree)
-*   [Factory](API-Factory)
-*   [NetworkManager](API-NetworkManager)
-*   [ActorPool](API-ActorPool)
+### 🔧 API Reference
+- [API Reference](API-Reference)
+  - **Core runtime**
+    - [Orchestrator](API-Orchestrator)
+    - [Factory](API-Factory)
+    - [BaseStateMachine](API-BaseStateMachine)
+    - [BaseEntity](API-BaseEntity)
+    - [Scheduler](API-Scheduler)
+  - **AI, networking, and tooling**
+    - [BehaviorTree](API-BehaviorTree)
+    - [NetworkManager](API-NetworkManager)
+    - [ServiceManager](API-ServiceManager)
+    - [Signal](API-Signal)
+    - [Logger](API-Logger)
+  - **Persistence, config, and types**
+    - [EntityPersistence](API-EntityPersistence)
+    - [DataStoreHandler](API-DataStoreHandler)
+    - [ActorPool](API-ActorPool)
+    - [Settings](API-Settings)
+    - [Types](API-Types)
 
 ---
 
-### 💾 Data & Persistence
-*   [EntityPersistence](API-EntityPersistence)
-*   [DataStoreHandler](API-DataStoreHandler)
-*   [Data Versioning & Migrations](Versioning)
+### 📚 Guides
+- [Examples](Examples)
+- [Best Practices](Best-Practices)
 
 ---
 
-### ⚙️ Operations
-*   [Settings & Configuration](API-Settings)
-*   [Performance Tuning](Performance-Tuning)
-*   [Production Readiness](Production-Readiness)
-*   [Debugging & Logging](Debugging)
-*   [Logger](API-Logger)
-*   [Testing & Validation](Tests)
+### ⚙️ Advanced
+- [Replication Pipeline](Replication-Pipeline)
+- [Pooling Strategy](Pooling-Strategy)
+- [Performance Tuning](Performance-Tuning)
 
 ---
 
-### 📚 Reference
-*   [API Type Definitions](API-Types)
-*   [Best Practices & Patterns](Best-Practices)
-*   [FAQ & Troubleshooting](FAQ)
+### 🛠️ Development
+- [Tests](Tests)
+- [Debugging](Debugging)
+- [Migration Guide](Migration-Guide)
+- [Production Readiness](Production-Readiness)
+
+---
+
+### 📖 Reference
+- [Glossary](Glossary)
+- [FAQ](FAQ)
+- [Versioning](Versioning)
