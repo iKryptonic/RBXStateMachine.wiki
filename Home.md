@@ -37,17 +37,17 @@ It is built for teams shipping multiplayer systems, NPC-heavy gameplay, persiste
 
 ```mermaid
 flowchart TD
-    Game["Your game code<br/>Entity / StateMachine modules"] --> Orch["Orchestrator"]
+    Game["Your game code\nEntity / StateMachine modules"] --> Orch["Orchestrator"]
     Orch --> Factory["Factory + Registry"]
-    Orch --> Scheduler["Scheduler<br/>frame budget + global heartbeat"]
-    Orch --> Network["NetworkManager<br/>requests, commands, replication"]
+    Orch --> Scheduler["Scheduler\nframe budget + global heartbeat"]
+    Orch --> Network["NetworkManager\nrequests, commands, replication"]
     Orch --> Persistence["EntityPersistence + DataStoreHandler"]
-    Factory --> Entity["BaseEntity<br/>schema, context, versioning"]
-    Factory --> FSM["BaseStateMachine<br/>states, transitions, timeouts"]
-    FSM --> BT["BehaviorTree<br/>Selector / Sequence"]
+    Factory --> Entity["BaseEntity\nschema, context, versioning"]
+    Factory --> FSM["BaseStateMachine\nstates, transitions, timeouts"]
+    FSM --> BT["BehaviorTree\nSelector / Sequence"]
     Scheduler --> FSM
     Network --> Entity
-    Orch --> Dashboard["ServiceManager<br/>9-subsystem dashboard"]
+    Orch --> Dashboard["ServiceManager\n9-subsystem dashboard"]
 ```
 
 ---

@@ -296,7 +296,7 @@ stateDiagram-v2
     [*] --> Queued
     Queued --> Processing
     Processing --> Success: RequestFunction succeeded
-    Processing --> Retrying: RequestFunction failed and RetryCount < MaxRetries
+    Processing --> Retrying: RequestFunction failed and retries remain
     Processing --> Failed: RequestFunction failed and retries exhausted
     Retrying --> Processing
 ```
