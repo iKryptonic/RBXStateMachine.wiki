@@ -6,7 +6,7 @@
 
 ---
 
-### 🧠 Core Concepts
+### Core Concepts
 *   [System Architecture](Architecture)
 *   [Hierarchical FSM](Hierarchical-FSM)
 *   [Replication Pipeline](Replication-Pipeline)
@@ -22,6 +22,7 @@
 *   [BaseStateMachine](API-BaseStateMachine)
 *   [BaseEntity](API-BaseEntity)
 *   [Scheduler & Timing](API-Scheduler)
+*   [ServiceManager](API-ServiceManager)
 *   [Signals & Events](API-Signal)
 *   [Behavior Trees](API-BehaviorTree)
 *   [Factory](API-Factory)
@@ -42,7 +43,6 @@
 *   [Performance Tuning](Performance-Tuning)
 *   [Production Readiness](Production-Readiness)
 *   [Debugging & Logging](Debugging)
-*   [ServiceManager](API-ServiceManager)
 *   [Logger](API-Logger)
 *   [Testing & Validation](Tests)
 
