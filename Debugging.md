@@ -18,22 +18,35 @@ For most problems, use this order:
 5. **use console commands** for focused probes
 6. **cross-check profiler and entity/FSM data** before changing code
 
-```mermaid
-flowchart TD
-    A[Something looks wrong] --> B{Boot failure or runtime failure?}
-    B -->|Boot| C[Check Studio output + Logger history]
-    B -->|Runtime| D[Open ServiceManager]
-    D --> E{What kind of issue?}
-    E -->|FSM stuck or wrong state| F[FSM tab]
-    E -->|entity data wrong| G[ENTITY tab]
-    E -->|network payload weird| H[NETWORK tab]
-    E -->|lag or budget spike| I[TASKS / PROFILER / INSIGHTS]
-    E -->|need targeted query| J[CONSOLE tab]
-    F --> K[Check transition history + state duration]
-    G --> K
-    H --> K
-    I --> K
-    J --> K
+```text
+┌────────────────────────┐
+│ Something looks wrong │
+└────────────┬───────────┘
+             ▼
+┌─────────────────────────────────┐
+│ Boot failure or runtime failure?│
+└──────────────┬─────────────┬────┘
+               │ Boot        │ Runtime
+               ▼             ▼
+┌───────────────────────────────────┐   ┌─────────────────────┐
+│ Check Studio output + Logger history │ │ Open ServiceManager │
+└───────────────────────────────────┘   └──────────┬──────────┘
+                                                    ▼
+                                      ┌──────────────────────┐
+                                      │ What kind of issue? │
+                                      └──────┬─────┬────┬────┬──────────────┘
+                                             │     │    │    │
+                                             │     │    │    └─ need targeted query ─→ [CONSOLE tab]
+                                             │     │    └────── lag or budget spike ─→ [TASKS / PROFILER / INSIGHTS]
+                                             │     └─────────── network payload weird ─→ [NETWORK tab]
+                                             └──────────────── entity data wrong ─────→ [ENTITY tab]
+                                                               FSM stuck or wrong state ─→ [FSM tab]
+
+[FSM tab] ───────────────┐
+[ENTITY tab] ────────────┼─→ [Check transition history + state duration]
+[NETWORK tab] ───────────┤
+[TASKS / PROFILER / INSIGHTS] ─┤
+[CONSOLE tab] ────────────┘
 ```
 
 ---

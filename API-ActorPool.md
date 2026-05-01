@@ -22,20 +22,16 @@ This is for **pure data transforms**. Do not use it for live `Instance` access, 
 
 ## 📨 Worker protocol
 
-```mermaid
-sequenceDiagram
-    participant Caller
-    participant Pool as ActorPool
-    participant Actor as Worker Actor
-    participant Jobs as Jobs table
-
-    Caller->>Pool: Submit({ name, input })
-    Pool->>Actor: SendMessage("RunJob", jobId, name, input)
-    Actor->>Actor: task.desynchronize()
-    Actor->>Jobs: Jobs[name](input)
-    Actor->>Actor: task.synchronize()
-    Actor-->>Pool: SendMessage("JobResult", jobId, ok, payload)
-    Pool-->>Caller: { ok = true, output = payload } or { ok = false, error = ... }
+```text
+  Caller           ActorPool         Worker Actor        Jobs table
+    │                  │                  │                 │
+    │─ Submit({ name, input }) ─→│        │                 │
+    │                  │─ SendMessage("RunJob", jobId, name, input) ─→│
+    │                  │                  │ task.desynchronize()
+    │                  │                  │─ Jobs[name](input) ──────→│
+    │                  │                  │ task.synchronize()
+    │                  │←─ SendMessage("JobResult", jobId, ok, payload) ─│
+    │←─ { ok = true, output = payload } or { ok = false, error = ... } ─│
 ```
 
 Worker implementation details:

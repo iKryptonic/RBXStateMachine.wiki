@@ -66,37 +66,29 @@ local bus = FSM.Orchestrator:RegisterEventBus("InventoryChanged")
 
 ### Sync request path
 
-```mermaid
-sequenceDiagram
-    participant C as Client code
-    participant O as Orchestrator wrapper
-    participant NMC as NetworkManager (client)
-    participant RF as OrchestratorFunction
-    participant NMS as NetworkManager (server)
-    participant H as Registered handler
-
-    C->>O: ServerRequest("GetProfile", userId)
-    O->>NMC: ServerRequest("GetProfile", userId)
-    NMC->>RF: InvokeServer("AppRequestSync", "GetProfile", userId)
-    RF->>NMS: HandleAppRequest(player, ...)
-    NMS->>H: handler(player, userId)
-    H-->>NMS: result
-    NMS-->>RF: result
-    RF-->>NMC: result
-    NMC-->>O: result
-    O-->>C: result
+```text
+Client code           Orchestrator wrapper     NetworkManager (client)    OrchestratorFunction    NetworkManager (server)    Registered handler
+    │                        │                         │                          │                          │                        │
+    │── ServerRequest("GetProfile", userId) ───────→ │                          │                          │                        │
+    │                        │── ServerRequest("GetProfile", userId) ─────────→ │                          │                        │
+    │                        │                         │── InvokeServer("AppRequestSync", "GetProfile", userId) ───────────────→│                        │
+    │                        │                         │                          │── HandleAppRequest(player, ...) ───────────────→│                        │
+    │                        │                         │                          │                          │── handler(player, userId) ──→│
+    │                        │                         │                          │                          │←── result ───────────────│
+    │                        │                         │                          │←── result ─────────────────────────────────────│
+    │                        │                         │←── result ───────────────────────────────────────────────────────────────│
+    │                        │←── result ────────────────────────────────────────────────────────────────────────────────────────│
+    │←── result ─────────────│                         │                          │                          │                        │
 ```
 
 ### Entity replication path
 
-```mermaid
-flowchart LR
-    A[Server entity changes] --> B[BroadcastEntityUpdate(entityId, changes)]
-    B --> C[EntityUpdateEvent:FireAllClients]
-    C --> D[Orchestrator client listener]
-    D --> E[RecordInboundCall("EntityUpdateEvent", "S→C", ...)]
-    D --> F[version + schema validation]
-    F --> G[entity:ApplyChanges(visualChanges)]
+```text
+[Server entity changes] ──→ [BroadcastEntityUpdate(entityId, changes)]
+                        ──→ [EntityUpdateEvent:FireAllClients]
+                        ──→ [Orchestrator client listener]
+                              ├──→ [RecordInboundCall("EntityUpdateEvent", "S→C", ...)]
+                              └──→ [version + schema validation] ──→ [entity:ApplyChanges(visualChanges)]
 ```
 
 `RecordInboundCall` is installed by `_RegisterClientListeners()` specifically so the separate entity replication listener in `Orchestrator/init.luau` can still feed ServiceManager telemetry.

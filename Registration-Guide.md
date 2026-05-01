@@ -262,14 +262,10 @@ This is useful for:
 
 Compilation only makes classes available. Live objects appear when you instantiate them.
 
-```mermaid
-flowchart LR
-    A[ModuleScript discovered] --> B[require module]
-    B --> C[StaticInit / Initialize]
-    C --> D[Extend BaseEntity / BaseStateMachine]
-    D --> E[Store compiled class]
-    E --> F[CreateEntity / CreateStateMachine]
-    F --> G[Register live instance in Registry]
+```text
+[ModuleScript discovered] ──→ [require module] ──→ [StaticInit / Initialize]
+        ──→ [Extend BaseEntity / BaseStateMachine] ──→ [Store compiled class]
+        ──→ [CreateEntity / CreateStateMachine] ──→ [Register live instance in Registry]
 ```
 
 ### Entity instantiation

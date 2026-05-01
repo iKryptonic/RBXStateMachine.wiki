@@ -17,47 +17,23 @@ A source-driven map of how the current runtime fits together: boot, compilation,
 
 ## 1. The runtime in one picture
 
-```mermaid
-flowchart LR
-    subgraph Boot[Boot Layer]
-        O[Orchestrator]
-        S[Settings]
-        L[Logger]
-        N[NetworkManager]
-    end
-
-    subgraph Runtime[Runtime Layer]
-        F[Factory]
-        R[Registry]
-        E[BaseEntity]
-        M[BaseStateMachine]
-        B[BehaviorTree]
-        P[PersistenceManager]
-        SCH[Scheduler]
-        PM[PerformanceManager]
-    end
-
-    subgraph Debug[Debug Layer]
-        SM[ServiceManager]
-        Tabs[TASKS / FSM / ENTITY / NETWORK / DATASTORE / INSIGHTS / CONSOLE / LOGS / PROFILER]
-    end
-
-    O --> S
-    O --> L
-    O --> N
-    O --> F
-    O --> SCH
-    F --> R
-    F --> E
-    F --> M
-    F --> B
-    F --> P
-    SCH --> PM
-    O --> SM
-    SM --> Tabs
-    N --> SM
-    R --> SM
-    SCH --> SM
+```text
+Boot Layer
+└─ Orchestrator
+   ├─ Settings
+   ├─ Logger
+   ├─ NetworkManager ──→ Debug Layer / ServiceManager
+   ├─ Factory ─────────→ Runtime Layer
+   │  ├─ Registry ─────→ Debug Layer / ServiceManager
+   │  ├─ BaseEntity
+   │  ├─ BaseStateMachine
+   │  ├─ BehaviorTree
+   │  └─ PersistenceManager
+   ├─ Scheduler ───────→ Runtime Layer
+   │  ├─ PerformanceManager
+   │  └─ Debug Layer / ServiceManager
+   └─ Debug Layer / ServiceManager
+      └─ TASKS / FSM / ENTITY / NETWORK / DATASTORE / INSIGHTS / CONSOLE / LOGS / PROFILER
 ```
 
 The core idea is simple:
@@ -97,29 +73,22 @@ The core idea is simple:
 
 ### 2.2 Sequence diagram
 
-```mermaid
-sequenceDiagram
-    participant Caller
-    participant Orchestrator
-    participant Factory
-    participant Registry
-    participant Scheduler
-    participant BaseStateMachine
-    participant ServiceManager
-
-    Caller->>Orchestrator: RegisterComponents()
-    Orchestrator->>Orchestrator: Initialize Logger
-    Orchestrator->>Orchestrator: SetSharedVariables()
-    Orchestrator->>Factory: Initialize(Core)
-    Factory->>Factory: CompileFolder(Entity / StateMachine aliases)
-    Factory->>Registry: Initialize signals and storage
-    Orchestrator->>Scheduler: Initialize(Core)
-    Orchestrator->>Scheduler: new()
-    Orchestrator->>Scheduler: Start()
-    Orchestrator->>BaseStateMachine: DisableInternalLoop()
-    Orchestrator->>Scheduler: Schedule(GlobalStateMachineHeartbeat)
-    Orchestrator->>Orchestrator: RegisterCallbacks()
-    Orchestrator->>ServiceManager: RegisterServerHandlers(self)
+```text
+1. Caller → Orchestrator: RegisterComponents()
+2. Orchestrator → Orchestrator
+   - Initialize Logger
+   - SetSharedVariables()
+3. Orchestrator → Factory: Initialize(Core)
+   - Factory → Factory: CompileFolder(Entity / StateMachine aliases)
+   - Factory → Registry: Initialize signals and storage
+4. Orchestrator → Scheduler
+   - Initialize(Core)
+   - new()
+   - Start()
+5. Orchestrator → BaseStateMachine: DisableInternalLoop()
+6. Orchestrator → Scheduler: Schedule(GlobalStateMachineHeartbeat)
+7. Orchestrator → Orchestrator: RegisterCallbacks()
+8. Orchestrator → ServiceManager: RegisterServerHandlers(self)
 ```
 
 ### 2.3 Why this matters
@@ -234,16 +203,46 @@ entity:UpdateEntity()
 
 ### 4.4 Entity lifecycle diagram
 
-```mermaid
-flowchart TD
-    A[entity.Field = value] --> B[Schema validation]
-    B --> C[Pending + _pendingKeys + _cache]
-    C --> D[entity:UpdateEntity()]
-    D --> E[Commit to Data]
-    E --> F[Version += 1]
-    F --> G[StateUpdated fires]
-    G --> H[Replication filter Replicate=true]
-    G --> I[ApplyChanges visual hook]
+```text
+┌──────────────────────┐
+│ entity.Field = value │
+└──────────┬───────────┘
+           │
+           ▼
+┌───────────────────┐
+│ Schema validation │
+└──────────┬────────┘
+           │
+           ▼
+┌─────────────────────────────────┐
+│ Pending + _pendingKeys + _cache │
+└──────────┬──────────────────────┘
+           │
+           ▼
+┌───────────────────────┐
+│ entity:UpdateEntity() │
+└──────────┬────────────┘
+           │
+           ▼
+┌────────────────┐
+│ Commit to Data │
+└────────┬───────┘
+         │
+         ▼
+┌──────────────┐
+│ Version += 1 │
+└───────┬──────┘
+        │
+        ▼
+┌────────────────────┐
+│ StateUpdated fires │
+└────────┬─────┬─────┘
+         │     │
+         ▼     ▼
+┌──────────────────────────────┐  ┌──────────────────────────┐
+│ Replication filter           │  │ ApplyChanges visual hook │
+│ Replicate = true             │  └──────────────────────────┘
+└──────────────────────────────┘
 ```
 
 ---
@@ -333,24 +332,17 @@ The transition history is especially important because ServiceManager uses it to
 
 This is the most important runtime path to understand.
 
-```mermaid
-sequenceDiagram
-    participant Caller
-    participant Factory
-    participant Registry
-    participant Scheduler
-    participant HeartbeatTask as GlobalStateMachineHeartbeat
-    participant FSM
-
-    Caller->>Factory: CreateStateMachine(...)
-    Factory->>Registry: RegisterStateMachine(id, fsm)
-    Factory->>FSM: Start()
-    Scheduler->>HeartbeatTask: run every Heartbeat
-    HeartbeatTask->>FSM: BaseStateMachine.Step(dt)
-    FSM->>FSM: priority gate / accumulate dt
-    FSM->>FSM: _Update(dt)
-    FSM->>FSM: evaluate WaitSpan / ScheduleTransition / Timeout / Conditions
-    FSM->>FSM: OnHeartbeat or ChangeState
+```text
+1. Caller → Factory: CreateStateMachine(...)
+2. Factory → Registry: RegisterStateMachine(id, fsm)
+3. Factory → FSM: Start()
+4. Scheduler → GlobalStateMachineHeartbeat: run every Heartbeat
+5. GlobalStateMachineHeartbeat → FSM: BaseStateMachine.Step(dt)
+6. FSM → FSM
+   - priority gate / accumulate dt
+   - _Update(dt)
+   - evaluate WaitSpan / ScheduleTransition / Timeout / Conditions
+   - OnHeartbeat or ChangeState
 ```
 
 ### Why this pipeline scales
@@ -403,22 +395,16 @@ After the initial snapshot, replication is delta-based:
 
 ### 7.4 Sequence diagram
 
-```mermaid
-sequenceDiagram
-    participant ServerEntity
-    participant Factory
-    participant NetworkManager
-    participant Client
-    participant ClientEntity
-
-    ServerEntity->>ServerEntity: UpdateEntity()
-    ServerEntity->>Factory: StateUpdated(changes, changedKeys)
-    Factory->>Factory: keep Replicate=true fields only
-    Factory->>NetworkManager: BroadcastEntityUpdate(entityId, packet)
-    NetworkManager-->>Client: EntityUpdateEvent(entityId, packet)
-    Client->>ClientEntity: version check
-    Client->>ClientEntity: commit replicated fields
-    Client->>ClientEntity: ApplyChanges(visualChanges)
+```text
+  ServerEntity           Factory             NetworkManager          Client             ClientEntity
+       │                   │                       │                   │                    │
+       │── UpdateEntity() ─→│                      │                   │                    │
+       │                   │── keep Replicate=true fields only         │                    │
+       │                   │── BroadcastEntityUpdate(entityId, packet) ─→│                 │
+       │                   │                       │── EntityUpdateEvent(entityId, packet) ─→│
+       │                   │                       │                   │── version check ──→│
+       │                   │                       │                   │── commit replicated fields ─→│
+       │                   │                       │                   │── ApplyChanges(visualChanges) ─→│
 ```
 
 ### 7.5 Pending update buffer
@@ -505,31 +491,28 @@ ServiceManager registers these root layers:
 
 The require graph is simple enough to reason about if you keep it at the module-family level.
 
-```mermaid
-graph TD
-    O[Orchestrator/init.luau] --> CF[Core/Factory/init.luau]
-    O --> CL[Core/Logger.luau]
-    O --> CN[Core/NetworkManager.luau]
-    O --> CS[Core/Scheduler/init.luau]
-    O --> CSET[Core/Settings.luau]
-    O --> SIG[Core/Signal.luau]
-    O --> SM[ServiceManager/init.luau]
-
-    CF --> BE[Core/Factory/BaseEntity.luau]
-    CF --> BSM[Core/Factory/BaseStateMachine.luau]
-    CF --> BT[Core/Factory/BehaviorTree.luau]
-    CF --> REG[Core/Factory/Registry.luau]
-    CF --> PM[Core/Factory/PersistenceManager/init.luau]
-
-    CS --> PERF[Core/Scheduler/PerformanceManager.luau]
-    CS --> TP[Core/Scheduler/TaskPool.luau]
-
-    SM --> Brain[ServiceBrain.luau]
-    SM --> Store[ReactiveStore.luau]
-    SM --> Nav[ZAxisNavigator.luau]
-    SM --> Anim[AnimationController.luau]
-    SM --> Analytics[AnalyticsEngine.luau]
-    SM --> Subsystems[Subsystem modules]
+```text
+Orchestrator/init.luau
+├─ Core/Factory/init.luau
+│  ├─ Core/Factory/BaseEntity.luau
+│  ├─ Core/Factory/BaseStateMachine.luau
+│  ├─ Core/Factory/BehaviorTree.luau
+│  ├─ Core/Factory/Registry.luau
+│  └─ Core/Factory/PersistenceManager/init.luau
+├─ Core/Logger.luau
+├─ Core/NetworkManager.luau
+├─ Core/Scheduler/init.luau
+│  ├─ Core/Scheduler/PerformanceManager.luau
+│  └─ Core/Scheduler/TaskPool.luau
+├─ Core/Settings.luau
+├─ Core/Signal.luau
+└─ ServiceManager/init.luau
+   ├─ ServiceBrain.luau
+   ├─ ReactiveStore.luau
+   ├─ ZAxisNavigator.luau
+   ├─ AnimationController.luau
+   ├─ AnalyticsEngine.luau
+   └─ Subsystem modules
 ```
 
 ### Practical reading order

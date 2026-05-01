@@ -40,21 +40,76 @@ The pool is:
 
 ## 🔄 Pool Flow
 
-```mermaid
-flowchart TD
-    A[Live registered entity] --> B[Orchestrator.PoolEntity(entityId)]
-    B --> C[Mark IsValid = false]
-    C --> D[Registry.UnregisterEntity(entityId)]
-    D --> E[Server broadcasts OnEntityPooled]
-    E --> F[Registry.PoolEntity(className, entity)]
-    F --> G[Idle pooled instance]
-    G --> H[Factory.CreateEntity same class]
-    H --> I[Registry.GetPooledEntity(className)]
-    I --> J[Reset internals + increment lifecycle token]
-    J --> K[Apply new Context / InitialData]
-    K --> L[Register entity under new EntityId]
-    L --> M[Wire replication / persistence lifecycle]
-    M --> N[Broadcast OnEntityCreated]
+```text
+┌────────────────────────┐
+│ Live registered entity │
+└──────────┬─────────────┘
+           │
+           ▼
+┌──────────────────────────────────┐
+│ Orchestrator.PoolEntity(entityId)│
+└──────────┬───────────────────────┘
+           │
+           ▼
+┌──────────────────────┐
+│ Mark IsValid = false │
+└──────────┬───────────┘
+           │
+           ▼
+┌───────────────────────────────────┐
+│ Registry.UnregisterEntity(entityId)│
+└──────────┬────────────────────────┘
+           │
+           ▼
+┌────────────────────────────────┐
+│ Server broadcasts OnEntityPooled │
+└──────────┬─────────────────────┘
+           │
+           ▼
+┌──────────────────────────────────┐
+│ Registry.PoolEntity(className,   │
+│ entity)                          │
+└──────────┬───────────────────────┘
+           │
+           ▼
+┌──────────────────────┐
+│ Idle pooled instance │
+└──────────┬───────────┘
+           │
+           ▼
+┌──────────────────────────────┐
+│ Factory.CreateEntity same class │
+└──────────┬───────────────────┘
+           │
+           ▼
+┌──────────────────────────────────┐
+│ Registry.GetPooledEntity(className)│
+└──────────┬───────────────────────┘
+           │
+           ▼
+┌──────────────────────────────────────────┐
+│ Reset internals + increment lifecycle token │
+└──────────┬───────────────────────────────┘
+           │
+           ▼
+┌──────────────────────────────┐
+│ Apply new Context / InitialData │
+└──────────┬───────────────────┘
+           │
+           ▼
+┌────────────────────────────────┐
+│ Register entity under new EntityId │
+└──────────┬─────────────────────┘
+           │
+           ▼
+┌────────────────────────────────────┐
+│ Wire replication / persistence lifecycle │
+└──────────┬─────────────────────────┘
+           │
+           ▼
+┌──────────────────────────┐
+│ Broadcast OnEntityCreated │
+└──────────────────────────┘
 ```
 
 ---

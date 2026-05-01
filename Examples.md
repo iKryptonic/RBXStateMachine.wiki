@@ -63,19 +63,19 @@ It demonstrates the cleanest possible use of the current timing API:
 
 ### State diagram
 
-```mermaid
-stateDiagram-v2
-    [*] --> Red
-    Red --> Green: after 4s
-    Green --> Yellow: after 5s
-    Yellow --> Blink: every 3rd cycle
-    Yellow --> Red: otherwise after 3s
-    Blink --> Yellow: after 2s
-    Red --> Maintenance
-    Green --> Maintenance
-    Yellow --> Maintenance
-    Blink --> Maintenance
-    Maintenance --> Red
+```text
+  [*] ──→ Red
+  Red ──after 4s──→ Green
+  Green ──after 5s──→ Yellow
+  Yellow ──every 3rd cycle──→ Blink
+  Yellow ──otherwise after 3s──→ Red
+  Blink ──after 2s──→ Yellow
+
+  Red ─────────→ Maintenance
+  Green ───────→ Maintenance
+  Yellow ──────→ Maintenance
+  Blink ───────→ Maintenance
+  Maintenance ─→ Red
 ```
 
 ### How to run it quickly
@@ -183,22 +183,24 @@ It then does the following:
 
 ### 2.4 State diagram
 
-```mermaid
-stateDiagram-v2
-    [*] --> Validate
-    Validate --> CreatingMessage: valid request
-    Validate --> Failed: invalid request
-    CreatingMessage --> Opening: DesiredState = Open
-    CreatingMessage --> Closing: DesiredState = Close
-    CreatingMessage --> Failed: UI setup failure
-    Opening --> Opening: WaitSpan polling
-    Closing --> Closing: WaitSpan polling
-    Opening --> Completed
-    Closing --> Completed
-    Opening --> Failed
-    Closing --> Failed
-    Completed --> [*]
-    Failed --> [*]
+```text
+  [*] ──→ Validate
+  Validate ──valid request──→ CreatingMessage
+  Validate ──invalid request──→ Failed
+
+  CreatingMessage ──DesiredState = Open──→ Opening
+  CreatingMessage ──DesiredState = Close──→ Closing
+  CreatingMessage ──UI setup failure──→ Failed
+
+  Opening ──WaitSpan polling──→ Opening
+  Closing ──WaitSpan polling──→ Closing
+  Opening ──→ Completed
+  Closing ──→ Completed
+  Opening ──→ Failed
+  Closing ──→ Failed
+
+  Completed ──→ [*]
+  Failed ─────→ [*]
 ```
 
 ### 2.5 Controller pattern
@@ -388,16 +390,14 @@ end
 
 ### Lifecycle view
 
-```mermaid
-sequenceDiagram
-    participant Parent as BossFSM
-    participant Child as CombatPhaseFSM
-
-    Parent->>Child: create sub-machine on enter Combat
-    Child->>Child: Start({State="Approach"})
-    Child->>Parent: Completed
-    Parent->>Parent: ChangeState({Name="Recover"})
-    Parent->>Child: OnLeave -> Cancel if still active
+```text
+  BossFSM                   CombatPhaseFSM
+    │                             │
+    │── create sub-machine on enter Combat ─→│
+    │                             │── Start({State="Approach"})
+    │←── Completed ───────────────│
+    │── ChangeState({Name="Recover"})
+    │── OnLeave -> Cancel if still active ─→│
 ```
 
 ---

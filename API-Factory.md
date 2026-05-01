@@ -16,14 +16,10 @@ Factory has two big jobs:
 
 ### High-level pipeline
 
-```mermaid
-flowchart LR
-    A[Folder / ModuleScript] --> B[CompileModule]
-    B --> C[CompileClass]
-    C --> D[CompiledClasses]
-    D --> E[CreateEntity / CreateStateMachine]
-    E --> F[Registry]
-    F --> G[Replication / Persistence / Cleanup wiring]
+```text
+[Folder / ModuleScript] ──→ [CompileModule] ──→ [CompileClass] ──→ [CompiledClasses]
+                       ──→ [CreateEntity / CreateStateMachine] ──→ [Registry]
+                       ──→ [Replication / Persistence / Cleanup wiring]
 ```
 
 ---
@@ -313,18 +309,16 @@ local entity = FSM.Orchestrator.Factory.CreateEntity({
 
 ### Entity creation flow
 
-```mermaid
-flowchart TD
-    A[Resolve class] --> B{Duplicate EntityId?}
-    B -- yes --> C[Warn and return existing]
-    B -- no --> D{Pooled instance available?}
-    D -- yes --> E[Reset pooled instance]
-    D -- no --> F[Construct new entity]
-    E --> G[RegisterEntity]
-    F --> G
-    G --> H[Optional LoadState]
-    H --> I[Wire StateUpdated / Destroyed]
-    I --> J[Broadcast OnEntityCreated]
+```text
+[Resolve class]
+└──→ {Duplicate EntityId?}
+     ├── yes → [Warn and return existing]
+     └── no  → {Pooled instance available?}
+               ├── yes → [Reset pooled instance] ──┐
+               └── no  → [Construct new entity] ──┴──→ [RegisterEntity]
+                                                       └──→ [Optional LoadState]
+                                                            └──→ [Wire StateUpdated / Destroyed]
+                                                                 └──→ [Broadcast OnEntityCreated]
 ```
 
 ---
@@ -431,20 +425,19 @@ fsm:Start({ State = "Pending" })
 
 ### FSM creation flow
 
-```mermaid
-flowchart TD
-    A[Resolve class] --> B{Duplicate StateMachineId?}
-    B -- yes --> C[Warn and return existing]
-    B -- no --> D[Instantiate FSM]
-    D --> E[Inject Context.FSM + StateMachineId]
-    E --> F[RegisterStateMachine]
-    F --> G[Wire Completed / Failed / Cancelled cleanup]
-    G --> H{AutoStart?}
-    H -- yes --> I[Start]
-    H -- no --> J[Return inactive FSM]
-    I --> K{Still active?}
-    K -- yes --> L[Return FSM]
-    K -- no --> M[Cleanup and return nil]
+```text
+[Resolve class]
+└──→ {Duplicate StateMachineId?}
+     ├── yes → [Warn and return existing]
+     └── no  → [Instantiate FSM]
+               → [Inject Context.FSM + StateMachineId]
+               → [RegisterStateMachine]
+               → [Wire Completed / Failed / Cancelled cleanup]
+               → {AutoStart?}
+                 ├── yes → [Start] → {Still active?}
+                 │         ├── yes → [Return FSM]
+                 │         └── no  → [Cleanup and return nil]
+                 └── no  → [Return inactive FSM]
 ```
 
 ---

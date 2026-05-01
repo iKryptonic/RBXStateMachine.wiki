@@ -203,16 +203,15 @@ return BossFSM
 
 ### Runtime flow
 
-```mermaid
-stateDiagram-v2
-    [*] --> Intro
-    Intro --> Combat
-    Combat --> Recover: child Completed
-    Combat --> Dead: child Failed
-    Combat --> Recover: child Cancelled
-    Recover --> Combat
-    Recover --> Dead
-    Dead --> [*]
+```text
+  [*] ──→ Intro
+  Intro ──→ Combat
+  Combat ──child Completed──→ Recover
+  Combat ──child Cancelled──→ Recover
+  Combat ──child Failed─────→ Dead
+  Recover ──→ Combat
+  Recover ──→ Dead
+  Dead ─────→ [*]
 ```
 
 ---

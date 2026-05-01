@@ -99,17 +99,46 @@ Example entry:
 
 ## 🔼 Version Bump Flow
 
-```mermaid
-flowchart TD
-    A[Schema writes staged in Pending] --> B[UpdateEntity()]
-    B --> C[Build history snapshot From->To]
-    C --> D[Commit Pending into Data]
-    D --> E[Clear Pending / cache]
-    E --> F[Version += 1]
-    F --> G[changes._v = Version]
-    G --> H[Append _versionHistory entry]
-    H --> I[StateUpdated:Fire(changes, changedKeys)]
-    I --> J[Server replication listener broadcasts _v]
+```text
+┌─────────────────────────────────┐
+│ Schema writes staged in Pending │
+└───────────────┬─────────────────┘
+                ▼
+┌────────────────┐
+│ UpdateEntity() │
+└───────┬────────┘
+        ▼
+┌────────────────────────────────┐
+│ Build history snapshot From->To│
+└───────────────┬────────────────┘
+                ▼
+┌────────────────────────┐
+│ Commit Pending into Data │
+└───────────────┬────────┘
+                ▼
+┌────────────────────────┐
+│ Clear Pending / cache  │
+└───────────────┬────────┘
+                ▼
+┌───────────────┐
+│ Version += 1  │
+└───────┬───────┘
+        ▼
+┌──────────────────────┐
+│ changes._v = Version │
+└──────────┬───────────┘
+           ▼
+┌──────────────────────────────┐
+│ Append _versionHistory entry │
+└──────────────┬───────────────┘
+               ▼
+┌────────────────────────────────────┐
+│ StateUpdated:Fire(changes, changedKeys) │
+└──────────────────┬─────────────────┘
+                   ▼
+┌───────────────────────────────────────┐
+│ Server replication listener broadcasts _v │
+└───────────────────────────────────────┘
 ```
 
 ---

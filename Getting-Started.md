@@ -145,20 +145,20 @@ StarterPlayer/
 
 Here is the high-level boot flow:
 
-```mermaid
-flowchart TD
-    A[Rojo sync] --> B[ReplicatedStorage.Orchestrator]
-    B --> C[Server Bootstrap]
-    B --> D[Client Bootstrap]
-    C --> E[Orchestrator:RegisterComponents]
-    D --> E2[Orchestrator:RegisterComponents]
-    E --> F[Factory compiles Entity and StateMachine modules]
-    F --> G[CreateEntity]
-    G --> H[CreateStateMachine]
-    H --> I[Scheduler drives GlobalStateMachineHeartbeat]
-    I --> J[FSM transitions + entity updates]
-    E2 --> K[SyncEntitiesFromServer]
-    D --> L[Orchestrator:StartServiceManager]
+```text
+Rojo sync
+└─→ ReplicatedStorage.Orchestrator
+    ├─→ Server Bootstrap
+    │   └─→ Orchestrator:RegisterComponents
+    │       └─→ Factory compiles Entity and StateMachine modules
+    │           └─→ CreateEntity
+    │               └─→ CreateStateMachine
+    │                   └─→ Scheduler drives GlobalStateMachineHeartbeat
+    │                       └─→ FSM transitions + entity updates
+    └─→ Client Bootstrap
+        ├─→ Orchestrator:RegisterComponents
+        │   └─→ SyncEntitiesFromServer
+        └─→ Orchestrator:StartServiceManager
 ```
 
 ---
@@ -418,28 +418,22 @@ During `RegisterComponents()` the client:
 
 The current initialization path in `FSM/Orchestrator/init.luau` is worth knowing because it explains most startup failures.
 
-```mermaid
-sequenceDiagram
-    participant ServerBootstrap
-    participant Orchestrator
-    participant Factory
-    participant Scheduler
-    participant NetworkManager
-    participant ServiceManager
-
-    ServerBootstrap->>Orchestrator: RegisterComponents()
-    Orchestrator->>Orchestrator: Initialize Logger
-    Orchestrator->>Orchestrator: Create shared.fsm proxy
-    Orchestrator->>NetworkManager: Initialize(Core)
-    Orchestrator->>Factory: Initialize(Core)
-    Factory->>Factory: Scan Entity / StateMachine folders
-    Factory->>Factory: Compile ModuleScripts into classes
-    Orchestrator->>Scheduler: Initialize(Core)
-    Orchestrator->>Scheduler: new()
-    Orchestrator->>Scheduler: Start()
-    Orchestrator->>Scheduler: Schedule(GlobalStateMachineHeartbeat)
-    Orchestrator->>Orchestrator: Register snapshot callbacks
-    Orchestrator->>ServiceManager: RegisterServerHandlers(self)
+```text
+  ServerBootstrap      Orchestrator           Factory            Scheduler        NetworkManager      ServiceManager
+        │                  │                    │                  │                  │                   │
+        │── RegisterComponents() ─────────────→│                  │                  │                   │
+        │                  │── Initialize Logger                │                  │                   │
+        │                  │── Create shared.fsm proxy          │                  │                   │
+        │                  │── Initialize(Core) ───────────────────────────────────→│                   │
+        │                  │── Initialize(Core) ───────────────→│                  │                   │
+        │                  │                    │── Scan Entity / StateMachine folders                 │
+        │                  │                    │── Compile ModuleScripts into classes                 │
+        │                  │── Initialize(Core) ─────────────────────→│           │                   │
+        │                  │── new() ────────────────────────────────→│           │                   │
+        │                  │── Start() ──────────────────────────────→│           │                   │
+        │                  │── Schedule(GlobalStateMachineHeartbeat) ─→│          │                   │
+        │                  │── Register snapshot callbacks           │           │                   │
+        │                  │── RegisterServerHandlers(self) ─────────────────────────────────────────→│
 ```
 
 The client path is almost the same, except the end of bootstrap calls `SyncEntitiesFromServer()` instead of registering server handlers.

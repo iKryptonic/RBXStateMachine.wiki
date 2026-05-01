@@ -18,16 +18,10 @@ A `BaseEntity` instance is **not** just a plain Lua table. It is a proxy with fo
 
 ### Write / commit pipeline
 
-```mermaid
-flowchart LR
-    A[entity.Health = 75] --> B[__newindex validation]
-    B --> C[Pending + _cache]
-    C --> D[UpdateEntity]
-    D --> E[Data commit]
-    E --> F[Version + _v]
-    F --> G[StateUpdated changes changedKeys]
-    G --> H[ApplyChanges]
-    H --> I[Factory replication / persistence hooks]
+```text
+[entity.Health = 75] ──→ [__newindex validation] ──→ [Pending + _cache] ──→ [UpdateEntity]
+                    ──→ [Data commit] ──→ [Version + _v] ──→ [StateUpdated changes changedKeys]
+                    ──→ [ApplyChanges] ──→ [Factory replication / persistence hooks]
 ```
 
 ### Read resolution order
@@ -661,23 +655,16 @@ Nil writes are tracked through `_pendingKeys`, which means clears survive the co
 
 ### Save path
 
-```mermaid
-flowchart LR
-    A[Factory-wired StateUpdated] --> B[PersistenceManager.SaveState]
-    B --> C[EntityPersistence.Save]
-    C --> D[entity:Serialize]
-    D --> E[JSON payload]
-    E --> F[DataStoreEntity.SetAsync]
+```text
+[Factory-wired StateUpdated] ──→ [PersistenceManager.SaveState] ──→ [EntityPersistence.Save]
+                             ──→ [entity:Serialize] ──→ [JSON payload] ──→ [DataStoreEntity.SetAsync]
 ```
 
 ### Load path
 
-```mermaid
-flowchart LR
-    A[Factory.CreateEntity Persistent=true] --> B[PersistenceManager.LoadState]
-    B --> C[EntityPersistence.Load]
-    C --> D[entity:Deserialize]
-    D --> E[Pending + _cache]
+```text
+[Factory.CreateEntity Persistent=true] ──→ [PersistenceManager.LoadState] ──→ [EntityPersistence.Load]
+                                      ──→ [entity:Deserialize] ──→ [Pending + _cache]
 ```
 
 ### What `Serialize()` / `Deserialize()` are expected to do

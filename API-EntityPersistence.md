@@ -69,34 +69,32 @@ type PersistenceConfig = {
 
 ## 🔄 Save / Load Data Flow
 
-```mermaid
-sequenceDiagram
-    participant Caller
-    participant PM as PersistenceManager
-    participant EP as EntityPersistence controller
-    participant E as Entity
-    participant DS as DataStoreSystem
-    participant Roblox as DataStoreService
+```text
+Load path
+  Caller          PersistenceManager     EntityPersistence      Entity        DataStoreSystem    DataStoreService
+    │                    │                      │                 │                 │                  │
+    │─ LoadState(entity, key) ─→│              │                 │                 │                  │
+    │                    │─ Load(entity, key) ─→│                │                 │                  │
+    │                    │                      │─ GetAsync(DataStoreName, KeyPrefix:key) ─→│         │
+    │                    │                      │                 │                 │─ GetAsync(key) ─→│
+    │                    │                      │                 │                 │← raw payload / nil ─│
+    │                    │                      │← raw payload / error ────────────│                  │
+    │                    │                      │ decodePayload(raw)                │                  │
+    │                    │                      │─ Deserialize(data) ─────────────→│                  │
+    │                    │← (ok, data, err) ───│                 │                 │                  │
 
-    Caller->>PM: LoadState(entity, key)
-    PM->>EP: Load(entity, key)
-    EP->>DS: GetAsync(DataStoreName, KeyPrefix:key)
-    DS->>Roblox: GetAsync(key)
-    Roblox-->>DS: raw payload / nil
-    DS-->>EP: raw payload / error
-    EP->>EP: decodePayload(raw)
-    EP->>E: Deserialize(data)
-    EP-->>PM: (ok, data, err)
-
-    Caller->>PM: SaveState(entity)
-    PM->>EP: Save(entity, key)
-    EP->>E: Serialize()
-    EP->>EP: encodePayload(data, meta)
-    EP->>DS: SetAsync(DataStoreName, KeyPrefix:key, json)
-    DS->>Roblox: SetAsync(key, json)
-    Roblox-->>DS: result / error
-    DS-->>EP: result / error
-    EP-->>PM: (ok, err)
+Save path
+  Caller          PersistenceManager     EntityPersistence      Entity        DataStoreSystem    DataStoreService
+    │                    │                      │                 │                 │                  │
+    │─ SaveState(entity) ─→│                   │                 │                 │                  │
+    │                    │─ Save(entity, key) ─→│                │                 │                  │
+    │                    │                      │─ Serialize() ───────────────────→│                  │
+    │                    │                      │ encodePayload(data, meta)        │                  │
+    │                    │                      │─ SetAsync(DataStoreName, KeyPrefix:key, json) ─→│  │
+    │                    │                      │                 │                 │─ SetAsync(key, json) ─→│
+    │                    │                      │                 │                 │← result / error ─────│
+    │                    │                      │← result / error ─────────────────│                  │
+    │                    │← (ok, err) ─────────│                 │                 │                  │
 ```
 
 ---

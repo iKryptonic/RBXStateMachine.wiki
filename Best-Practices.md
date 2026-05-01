@@ -132,17 +132,34 @@ That pattern means:
 
 ### 2.5 Rule of thumb
 
-```mermaid
-flowchart TD
-    A[Need a delay or transition?] --> B{Is it a fixed one-shot exit?}
-    B -->|Yes| C[ScheduleTransition]
-    B -->|No| D{Is the deadline part of the state itself?}
-    D -->|Yes| E[Timeout + OnTimeout]
-    D -->|No| F{Does it depend on live data every tick?}
-    F -->|Yes| G[Transitions[].Condition]
-    F -->|No| H{Do you want delayed re-entry into the same state?}
-    H -->|Yes| I[WaitSpan]
-    H -->|No| J[Refactor the state shape]
+```text
+┌────────────────────────────┐
+│ Need a delay or transition?│
+└──────────────┬─────────────┘
+               ▼
+┌──────────────────────────────┐
+│ Is it a fixed one-shot exit? │
+└───────┬───────────────┬──────┘
+        │ Yes           │ No
+        ▼               ▼
+┌────────────────────┐  ┌────────────────────────────────────┐
+│ ScheduleTransition │  │ Is the deadline part of the state itself? │
+└────────────────────┘  └───────────┬───────────────┬────────┘
+                                     │ Yes           │ No
+                                     ▼               ▼
+                        ┌─────────────────────┐   ┌────────────────────────────────────┐
+                        │ Timeout + OnTimeout │   │ Does it depend on live data every tick? │
+                        └─────────────────────┘   └───────────┬───────────────┬────────┘
+                                                               │ Yes           │ No
+                                                               ▼               ▼
+                                             ┌────────────────────────┐   ┌──────────────────────────────────────────┐
+                                             │ Transitions[].Condition │   │ Do you want delayed re-entry into the same state? │
+                                             └────────────────────────┘   └───────────┬───────────────┬─────────────┘
+                                                                                        │ Yes           │ No
+                                                                                        ▼               ▼
+                                                                              ┌──────────┐   ┌──────────────────────────┐
+                                                                              │ WaitSpan │   │ Refactor the state shape │
+                                                                              └──────────┘   └──────────────────────────┘
 ```
 
 ---

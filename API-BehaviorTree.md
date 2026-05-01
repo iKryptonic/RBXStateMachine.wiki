@@ -47,19 +47,50 @@ BehaviorTree.BehaviorTreeStatus = {
 
 ### Selector vs Sequence
 
-```mermaid
-flowchart TD
-    A[Selector] --> B[Run child 1]
-    B --> C{Failure?}
-    C -- yes --> D[Run next child]
-    C -- no --> E[Return child status]
-    D --> F[Repeat until non-Failure or no children]
+```text
+Selector
+┌──────────┐
+│ Selector │
+└────┬─────┘
+     ▼
+┌─────────────┐
+│ Run child 1 │
+└────┬────────┘
+     ▼
+┌──────────┐
+│ Failure? │
+└─┬────┬───┘
+  │yes │no
+  ▼    ▼
+┌──────────────┐   ┌─────────────────────┐
+│ Run next child │  │ Return child status │
+└──────┬────────┘   └─────────────────────┘
+       ▼
+┌──────────────────────────────────────────┐
+│ Repeat until non-Failure or no children │
+└──────────────────────────────────────────┘
 
-    G[Sequence] --> H[Run child 1]
-    H --> I{Success?}
-    I -- yes --> J[Run next child]
-    I -- no --> K[Return child status]
-    J --> L[Repeat until non-Success or all pass]
+Sequence
+┌──────────┐
+│ Sequence │
+└────┬─────┘
+     ▼
+┌─────────────┐
+│ Run child 1 │
+└────┬────────┘
+     ▼
+┌──────────┐
+│ Success? │
+└─┬────┬───┘
+  │yes │no
+  ▼    ▼
+┌──────────────┐   ┌─────────────────────┐
+│ Run next child │  │ Return child status │
+└──────┬────────┘   └─────────────────────┘
+       ▼
+┌────────────────────────────────────────┐
+│ Repeat until non-Success or all pass │
+└────────────────────────────────────────┘
 ```
 
 ### Invalid return normalization

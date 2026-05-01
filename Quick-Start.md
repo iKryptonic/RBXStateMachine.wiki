@@ -204,23 +204,17 @@ This launches ServiceManager only in Studio, which is the safest default for dev
 
 ## 5. What should happen when you press Play?
 
-```mermaid
-sequenceDiagram
-    participant Server
-    participant Factory
-    participant Scheduler
-    participant FSM
-    participant Client
-    participant ServiceManager
-
-    Server->>Factory: CreateEntity(QuickStartPart)
-    Server->>Factory: CreateStateMachine(QuickStartPart_FSM)
-    Factory->>FSM: Start({State="Idle"})
-    Scheduler->>FSM: GlobalStateMachineHeartbeat
-    FSM->>FSM: Idle -> Spin -> Idle
-    Server-->>Client: entity snapshot + replicated fields
-    Client->>ServiceManager: StartServiceManager()
-    ServiceManager->>Scheduler: inspect tasks
+```text
+  Server              Factory             Scheduler              FSM               Client          ServiceManager
+    │                   │                    │                   │                  │                  │
+    │── CreateEntity(QuickStartPart) ─────→│                    │                  │                  │
+    │── CreateStateMachine(QuickStartPart_FSM) ─→│              │                  │                  │
+    │                   │── Start({State="Idle"}) ────────────→│                  │                  │
+    │                   │                    │── GlobalStateMachineHeartbeat ─────→│                  │
+    │                   │                    │                   │── Idle → Spin → Idle
+    │── entity snapshot + replicated fields ─────────────────────────────────────→│                  │
+    │                   │                    │                   │                  │── StartServiceManager() ─→│
+    │                   │                    │←──────────────────────────────────── inspect tasks ─────│
 ```
 
 Expected results:

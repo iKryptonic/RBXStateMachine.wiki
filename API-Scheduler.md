@@ -18,15 +18,10 @@ Scheduler is designed for recurring engine work that should be:
 
 ### Execution pipeline
 
-```mermaid
-flowchart LR
-    A[Schedule] --> B[TaskPool.Get]
-    B --> C[Event heap by NextRun]
-    C --> D[Step(event)]
-    D --> E[Pop due tasks]
-    E --> F[Execute on coroutine pool]
-    F --> G[Update runtime stats / history]
-    G --> H[Requeue recurring tasks]
+```text
+[Schedule] ──→ [TaskPool.Get] ──→ [Event heap by NextRun] ──→ [Step(event)]
+         ──→ [Pop due tasks] ──→ [Execute on coroutine pool]
+         ──→ [Update runtime stats / history] ──→ [Requeue recurring tasks]
 ```
 
 ---

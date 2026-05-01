@@ -120,28 +120,22 @@ Built-in lifecycle actions used by `Orchestrator.init.luau`:
 
 ## 🔁 Main Round Trip (Client Intent → Server Commit → All Clients)
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant NM as NetworkManager
-    participant S as Server handler
-    participant E as Server entity
-    participant F as Factory replication listener
-    participant All as All clients
-
-    C->>NM: ServerCommandEntity("Door_01", "Open")
-    NM->>S: EntityCommandEvent:FireServer("Door_01", "Open")
-    S->>S: Registered command callback runs
-    S->>E: mutate fields
-    S->>E: UpdateEntity()
-    E->>E: Version += 1; changes._v = Version
-    E->>F: StateUpdated:Fire(changes, changedKeys)
-    F->>F: keep only Replicate=true keys
-    F->>NM: BroadcastEntityUpdate("Door_01", packet)
-    NM->>All: EntityUpdateEvent:FireAllClients("Door_01", packet)
-    All->>All: reject stale versions, validate schema/types
-    All->>All: write Data
-    All->>All: ApplyChanges(visualChanges)
+```text
+  Client          NetworkManager        Server handler         Server entity      Factory replication listener      All clients
+    │                    │                     │                     │                           │                        │
+    │── ServerCommandEntity("Door_01", "Open") ─→│                 │                     │                           │                        │
+    │                    │── EntityCommandEvent:FireServer("Door_01", "Open") ─→│        │                           │                        │
+    │                    │                     │── Registered command callback runs           │                           │                        │
+    │                    │                     │── mutate fields ───────────────────────────→│                           │                        │
+    │                    │                     │── UpdateEntity() ──────────────────────────→│                           │                        │
+    │                    │                     │                     │── Version += 1; changes._v = Version              │                        │
+    │                    │                     │                     │── StateUpdated:Fire(changes, changedKeys) ──────→│                        │
+    │                    │                     │                     │                           │── keep only Replicate=true keys
+    │                    │                     │                     │                           │── BroadcastEntityUpdate("Door_01", packet) ─→│
+    │                    │── EntityUpdateEvent:FireAllClients("Door_01", packet) ───────────────────────────────────────────────────────→│
+    │                    │                     │                     │                           │                        │── reject stale versions, validate schema/types
+    │                    │                     │                     │                           │                        │── write Data
+    │                    │                     │                     │                           │                        │── ApplyChanges(visualChanges)
 ```
 
 ---

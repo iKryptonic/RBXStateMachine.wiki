@@ -28,41 +28,34 @@ It is also responsible for:
 
 ## Lifecycle
 
-```mermaid
-flowchart LR
-    A[new / Extend] --> B[RegisterStates]
-    B --> C[Start]
-    C --> D[Active update loop]
-    D --> E[ChangeState]
-    E --> D
-    D --> F[Finish]
-    D --> G[Fail]
-    D --> H[Cancel]
-    F --> I[Teardown]
-    G --> I
-    H --> I
-    I --> J[Destroy optional final disposal]
+```text
+[new / Extend] ──→ [RegisterStates] ──→ [Start] ──→ [Active update loop]
+                                                     │
+                                                     ├──→ [ChangeState] ──→ [Active update loop]
+                                                     ├──→ [Finish] ───────┐
+                                                     ├──→ [Fail] ─────────┼──→ [Teardown] ──→ [Destroy optional final disposal]
+                                                     └──→ [Cancel] ───────┘
 ```
 
 ### Transition commit sequence
 
-```mermaid
-flowchart TD
-    A[ChangeState request] --> B{Already transitioning?}
-    B -- yes --> C[Queue request and return]
-    B -- no --> D{WaitSpan / delayed?}
-    D -- yes --> E[task.delay then retry]
-    D -- no --> F[Validate target state]
-    F --> G[Validate legal outgoing transition]
-    G --> H[Run old OnLeave + legacy cleanup]
-    H --> I[Commit State / CurrentState]
-    I --> J[Reset timers and timed transition state]
-    J --> K[Append TransitionHistory]
-    K --> L[Fire StateChanged newState oldState]
-    L --> M[Run OnEnter or function state]
-    M --> N{Terminal state?}
-    N -- yes --> O[Finish / Fail / Cancel]
-    N -- no --> P[Resume update loop]
+```text
+[ChangeState request]
+└──→ {Already transitioning?}
+     ├── yes → [Queue request and return]
+     └── no  → {WaitSpan / delayed?}
+               ├── yes → [task.delay then retry]
+               └── no  → [Validate target state]
+                         → [Validate legal outgoing transition]
+                         → [Run old OnLeave + legacy cleanup]
+                         → [Commit State / CurrentState]
+                         → [Reset timers and timed transition state]
+                         → [Append TransitionHistory]
+                         → [Fire StateChanged newState oldState]
+                         → [Run OnEnter or function state]
+                         → {Terminal state?}
+                           ├── yes → [Finish / Fail / Cancel]
+                           └── no  → [Resume update loop]
 ```
 
 ---

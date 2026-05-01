@@ -51,20 +51,24 @@ There is **no read cache**, **no 7-second write throttle**, **no ordered-store w
 
 ## 🔄 Runtime Request Flow
 
-```mermaid
-flowchart LR
-    A[Server code / EntityPersistence] --> B[DataStoreSystem : DataStoreEntity]
-    B --> C[_ExecuteRequest(requestFn, maxRetries)]
-    C --> D[CreateStateMachine RequestFSM]
-    D --> E[RetryBehavior]
-    E -->|pcall success| F[Success state]
-    E -->|pcall failure + retries left| G[Retrying state]
-    G --> E
-    E -->|pcall failure + exhausted| H[Failed state]
-    F --> I[OnSuccess callback]
-    H --> J[OnFailure callback]
-    I --> K[Return result to caller]
-    J --> L[Raise final error to caller]
+```text
+[Server code / EntityPersistence]
+  │
+  └─→ [DataStoreSystem : DataStoreEntity]
+       │
+       └─→ [_ExecuteRequest(requestFn, maxRetries)]
+            │
+            └─→ [CreateStateMachine RequestFSM]
+                 │
+                 └─→ [RetryBehavior]
+                      ├─ pcall success ──→ [Success state]
+                      │                    └─→ [OnSuccess callback]
+                      │                         └─→ [Return result to caller]
+                      ├─ pcall failure + retries left ──→ [Retrying state]
+                      │                                  └─↺ back to [RetryBehavior]
+                      └─ pcall failure + exhausted ──→ [Failed state]
+                                                       └─→ [OnFailure callback]
+                                                            └─→ [Raise final error to caller]
 ```
 
 ---
@@ -291,14 +295,28 @@ local delay = math.min(math.pow(2, RetryCount) * jitter, 30)
 | `Success` | Resolves `OnSuccess(Result)` | terminal |
 | `Failed` | Resolves `OnFailure(LastError)` | terminal |
 
-```mermaid
-stateDiagram-v2
-    [*] --> Queued
-    Queued --> Processing
-    Processing --> Success: RequestFunction succeeded
-    Processing --> Retrying: RequestFunction failed and retries remain
-    Processing --> Failed: RequestFunction failed and retries exhausted
-    Retrying --> Processing
+```text
+  [*]
+   │
+   ▼
+┌────────┐
+│ Queued │
+└────┬───┘
+     ▼
+┌────────────┐
+│ Processing │
+└─┬────────┬─┘
+  │        ├─ RequestFunction failed and retries exhausted ──→ ┌────────┐
+  │        │                                                    │ Failed │
+  │        │                                                    └────────┘
+  ├─ RequestFunction succeeded ───────────────────────────────→ ┌────────┐
+  │                                                             │ Success│
+  │                                                             └────────┘
+  └─ RequestFunction failed and retries remain ───────────────→ ┌──────────┐
+                                                                │ Retrying │
+                                                                └────┬─────┘
+                                                                     │
+                                                                     └─→ [Processing]
 ```
 
 ---

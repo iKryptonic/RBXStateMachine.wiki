@@ -47,22 +47,18 @@ Root layers are registered into `ZAxisNavigator` in this same order.
 
 ## 🧠 Lifecycle and high-level flow
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant O as Orchestrator
-    participant SM as ServiceManager
-    participant S as Server handlers
-
-    C->>O: StartServiceManager()
-    O->>SM: Initialize(self)
-    SM->>SM: build store, GUI, navigator, ServiceBrain, subsystems
-    SM->>SM: schedule ServiceManagerBrainTick
-    SM->>SM: start polling loop
-    O->>SM: Show()
-    SM->>S: Request("ServiceManager_ServerSnapshot")
-    S-->>SM: snapshot
-    SM->>SM: cache _serverData + render active subsystem
+```text
+  Client          Orchestrator        ServiceManager       Server handlers
+    │                  │                    │                    │
+    │─ StartServiceManager() ─→│            │                    │
+    │                  │─ Initialize(self) ─→│                   │
+    │                  │                    │ build store, GUI, navigator, ServiceBrain, subsystems
+    │                  │                    │ schedule ServiceManagerBrainTick
+    │                  │                    │ start polling loop
+    │                  │─ Show() ──────────→│                   │
+    │                  │                    │─ Request("ServiceManager_ServerSnapshot") ─→│
+    │                  │                    │←────────────── snapshot ────────────────────│
+    │                  │                    │ cache _serverData + render active subsystem
 ```
 
 ---
@@ -90,19 +86,40 @@ When the mode changes, ServiceManager intentionally discards drill-down layers b
 
 `ServiceBrain.Build()` returns the top-level behavior tree used by `_TickBrain()`.
 
-```mermaid
-flowchart TD
-    A[_TickBrain] --> B{initialized + visible?}
-    B -- no --> Z[return]
-    B -- yes --> C[SyncContextData]
-    C --> D{NeedsDataRefresh?}
-    D -- yes --> E[FetchSubsystemData]
-    E --> F[RunInsightAnalysis]
-    F --> G[RenderActiveSubsystem]
-    D -- no --> H{HasDirtyUI?}
-    H -- yes --> G
-    H -- no --> I[UpdateAnimations]
-    G --> I
+```text
+┌────────────┐
+│ _TickBrain │
+└─────┬──────┘
+      ▼
+┌────────────────────────┐
+│ initialized + visible? │
+└─────┬─────────────┬────┘
+      │ no          │ yes
+      ▼             ▼
+┌────────┐   ┌─────────────────┐
+│ return │   │ SyncContextData │
+└────────┘   └────────┬────────┘
+                      ▼
+            ┌───────────────────┐
+            │ NeedsDataRefresh? │
+            └─────┬────────┬────┘
+                  │ yes    │ no
+                  ▼        ▼
+   ┌────────────────────┐  ┌─────────────┐
+   │ FetchSubsystemData │  │ HasDirtyUI? │
+   └─────────┬──────────┘  └────┬────┬───┘
+             ▼                  │yes │no
+   ┌────────────────────┐       ▼    ▼
+   │ RunInsightAnalysis │  ┌──────────────────┐   ┌──────────────────┐
+   └─────────┬──────────┘  │RenderActiveSubsystem│ │ UpdateAnimations │
+             ▼             └─────────┬────────┘   └──────────────────┘
+   ┌──────────────────────┐          │
+   │ RenderActiveSubsystem│──────────┘
+   └──────────┬───────────┘
+              ▼
+   ┌──────────────────┐
+   │ UpdateAnimations │
+   └──────────────────┘
 ```
 
 Key behavior:

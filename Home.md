@@ -35,19 +35,28 @@ It is built for teams shipping multiplayer systems, NPC-heavy gameplay, persiste
 
 ## 🏗️ Architecture diagram
 
-```mermaid
-flowchart TD
-    Game["Your game code\nEntity / StateMachine modules"] --> Orch["Orchestrator"]
-    Orch --> Factory["Factory + Registry"]
-    Orch --> Scheduler["Scheduler\nframe budget + global heartbeat"]
-    Orch --> Network["NetworkManager\nrequests, commands, replication"]
-    Orch --> Persistence["EntityPersistence + DataStoreHandler"]
-    Factory --> Entity["BaseEntity\nschema, context, versioning"]
-    Factory --> FSM["BaseStateMachine\nstates, transitions, timeouts"]
-    FSM --> BT["BehaviorTree\nSelector / Sequence"]
-    Scheduler --> FSM
-    Network --> Entity
-    Orch --> Dashboard["ServiceManager\n9-subsystem dashboard"]
+```text
+Your game code
+(Entity / StateMachine modules)
+          │
+          ▼
+Orchestrator
+├─→ Factory + Registry
+│   ├─→ BaseEntity
+│   │   schema, context, versioning
+│   └─→ BaseStateMachine
+│       states, transitions, timeouts
+│       └─→ BehaviorTree
+│           Selector / Sequence
+├─→ Scheduler
+│   frame budget + global heartbeat
+│   └─→ BaseStateMachine
+├─→ NetworkManager
+│   requests, commands, replication
+│   └─→ BaseEntity
+├─→ EntityPersistence + DataStoreHandler
+└─→ ServiceManager
+    9-subsystem dashboard
 ```
 
 ---

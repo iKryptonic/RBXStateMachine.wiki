@@ -24,17 +24,56 @@ In most games, `Orchestrator` is the entry point you actually require and call.
 
 ### Bootstrap flow
 
-```mermaid
-flowchart TD
-    A[RegisterComponents] --> B[Initialize Logger]
-    B --> C[Set shared.fsm proxy]
-    C --> D[Initialize NetworkManager / Factory / Scheduler modules]
-    D --> E[Create Scheduler instance]
-    E --> F[Disable BaseStateMachine internal loop]
-    F --> G[Schedule GlobalStateMachineHeartbeat]
-    G --> H[NetworkManager.Initialize]
-    H --> I[Register server snapshot callbacks or client listeners]
-    I --> J[Optional ServiceManager wiring]
+```text
+┌────────────────────┐
+│ RegisterComponents │
+└─────────┬──────────┘
+          │
+          ▼
+┌───────────────────┐
+│ Initialize Logger │
+└─────────┬─────────┘
+          │
+          ▼
+┌──────────────────────┐
+│ Set shared.fsm proxy │
+└──────────┬───────────┘
+           │
+           ▼
+┌─────────────────────────────────────────────────┐
+│ Initialize NetworkManager / Factory / Scheduler │
+│ modules                                         │
+└──────────────────────┬──────────────────────────┘
+                       │
+                       ▼
+┌───────────────────────────┐
+│ Create Scheduler instance │
+└──────────────┬────────────┘
+               │
+               ▼
+┌─────────────────────────────────────────┐
+│ Disable BaseStateMachine internal loop  │
+└───────────────────┬─────────────────────┘
+                    │
+                    ▼
+┌───────────────────────────────────────┐
+│ Schedule GlobalStateMachineHeartbeat  │
+└───────────────────┬───────────────────┘
+                    │
+                    ▼
+┌─────────────────────────────┐
+│ NetworkManager.Initialize   │
+└──────────────┬──────────────┘
+               │
+               ▼
+┌─────────────────────────────────────────────────────────┐
+│ Register server snapshot callbacks or client listeners │
+└───────────────────────────┬─────────────────────────────┘
+                            │
+                            ▼
+┌────────────────────────────────┐
+│ Optional ServiceManager wiring │
+└────────────────────────────────┘
 ```
 
 ---
@@ -448,13 +487,12 @@ FSM.Orchestrator.FireEventBus("QuestUpdated", "daily-1", "Completed")
 
 ### Event bus lifecycle
 
-```mermaid
-flowchart LR
-    A[RegisterEventBus] --> B[Signal stored in EventBuses]
-    B --> C[GetEventBus / AwaitEventBus]
-    C --> D[FireEventBus]
-    D --> E[Signal listeners run]
-    B --> F[UnregisterEventBus]
+```text
+[RegisterEventBus] ──→ [Signal stored in EventBuses] ──→ [GetEventBus / AwaitEventBus]
+                              │
+                              └──→ [UnregisterEventBus]
+
+[GetEventBus / AwaitEventBus] ──→ [FireEventBus] ──→ [Signal listeners run]
 ```
 
 ---
@@ -491,18 +529,18 @@ When running on the client, initialization:
 
 ### Replication data flow
 
-```mermaid
-flowchart TD
-    A[Server entity UpdateEntity] --> B[Factory StateUpdated listener]
-    B --> C[BroadcastEntityUpdate]
-    C --> D[Client EntityUpdateEvent]
-    D --> E{Entity exists locally?}
-    E -- no --> F[Buffer in _pendingUpdates]
-    E -- yes --> G[Validate version and schema]
-    G --> H[Write committed Data]
-    H --> I[ApplyChanges]
-    F --> J[OnEntityCreated / snapshot create entity]
-    J --> K[Drain buffered updates in version order]
+```text
+[Server entity UpdateEntity]
+└──→ [Factory StateUpdated listener]
+     └──→ [BroadcastEntityUpdate]
+          └──→ [Client EntityUpdateEvent]
+               └──→ {Entity exists locally?}
+                    ├── no  → [Buffer in _pendingUpdates]
+                    │         → [OnEntityCreated / snapshot create entity]
+                    │         → [Drain buffered updates in version order]
+                    └── yes → [Validate version and schema]
+                              → [Write committed Data]
+                              → [ApplyChanges]
 ```
 
 ---
