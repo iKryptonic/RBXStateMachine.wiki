@@ -423,3 +423,16 @@ Orchestrator.ServerCommandEntity(entityId, "Purchase", "sword_01")
 > These examples are starting points. Combine patterns to build complex systems — e.g., an NPC with patrol AI, persistent health, and entity pooling.
 >
 > See also: [Best Practices](Best-Practices), [Registration Guide](Registration-Guide), [Architecture](Architecture)
+
+---
+
+## 🔗 See Also
+
+- [Registration Guide](Registration-Guide) — entity and FSM definition patterns used in all examples
+- [Best Practices](Best-Practices) — patterns and anti-patterns to keep your code clean
+- [Architecture](Architecture) — understand the framework topology these examples are built on
+- [Pooling Strategy](Pooling-Strategy) — entity pooling patterns referenced in the projectile example
+- [Replication Pipeline](Replication-Pipeline) — how schema changes in examples reach the client
+- [API: BaseEntity](API-BaseEntity) — full schema, locking, and `UpdateEntity` reference
+- [API: BaseStateMachine](API-BaseStateMachine) — state registration and transitions used in examples
+- [API: Orchestrator](API-Orchestrator) — `CreateEntity`, `CreateStateMachine`, command callbacks

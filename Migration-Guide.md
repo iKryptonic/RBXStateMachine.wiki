@@ -94,3 +94,14 @@ Terminal state `OnEnter` callbacks (and function-state bodies) now run **synchro
 - **`Context.FSM` injection**: `CreateStateMachine` sets `newSM.Context.FSM = newSM`.
 - **Context/definition cloning**: Factory clones context and definitions before modification.
 - **Re-entrant init guard**: `Initialize()` is safe to call concurrently.
+
+---
+
+## 🔗 See Also
+
+- [Versioning](Versioning) — envelope schema details, version fields, and `Deserialize` migration recipes
+- [API: BaseEntity](API-BaseEntity) — `Serialize`, `Deserialize`, schema `Default`, and `Type = "any"` documentation
+- [API: Factory](API-Factory) — `CompileFolder`, `StaticInit`, and `AutoStart` bootstrap behavior
+- [API: BaseStateMachine](API-BaseStateMachine) — reentrance guard, sub-machines, and `Context.FSM` injection
+- [Best Practices](Best-Practices) — patterns that avoid the breaking-change pitfalls described here
+- [FAQ](FAQ) — common error messages encountered during migration

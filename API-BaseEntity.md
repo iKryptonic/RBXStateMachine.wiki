@@ -61,6 +61,48 @@ The **BaseEntity** is the authoritative data layer. It acts as a "Schema-Validat
     *   `callerId` (string): Unique ID for the lock owner.
 *   **Return**: `boolean` (True if acquired).
 
+#### Lock Contention Examples
+
+**Two callers competing for the same entity:**
+```lua
+-- System A acquires first
+local okA = entity:AcquireLock("SystemA")  -- true, lock is free
+local okB = entity:AcquireLock("SystemB")  -- false, "SystemA" holds the lock
+
+if okA then
+    entity.Gold = entity.Gold + 100
+    entity:UpdateEntity("SystemA")     -- succeeds: caller holds lock
+    entity:ReleaseLock("SystemA")      -- unlock so SystemB can proceed
+end
+
+-- Now SystemB can retry
+local okB2 = entity:AcquireLock("SystemB")  -- true, lock is now free
+```
+
+**Ownership transfer (trading system):**
+```lua
+-- Buyer FSM acquires both player entities before modifying either
+local buyerOk  = buyer:AcquireLock("TradeSystem")
+local sellerOk = seller:AcquireLock("TradeSystem")
+
+if buyerOk and sellerOk then
+    buyer.Gold  = buyer.Gold  - price
+    seller.Gold = seller.Gold + price
+    buyer:UpdateEntity("TradeSystem")
+    seller:UpdateEntity("TradeSystem")
+    buyer:ReleaseLock("TradeSystem")
+    seller:ReleaseLock("TradeSystem")
+else
+    -- Rollback: release any lock we did acquire
+    if buyerOk  then buyer:ReleaseLock("TradeSystem")  end
+    if sellerOk then seller:ReleaseLock("TradeSystem") end
+    warn("Trade aborted — could not acquire both locks")
+end
+```
+
+> [!CAUTION]
+> Always `ReleaseLock` in a `pcall`-protected block or a `finally`-pattern. An uncaught error between `AcquireLock` and `ReleaseLock` leaves the entity permanently locked until `Destroy()` resets it.
+
 ### `ReleaseLock(callerId)`
 *   **Layer**: Shared
 *   **Summary**: Releases a held lock. Sets `EntityLocked` to `nil` (not `false`).
@@ -107,6 +149,27 @@ Each schema field is defined as a `PropertyDef` table with the following keys:
 *   **Summary**: Handles the conversion of persistent schema fields into a Lua table for saving/loading.
 *   **`Serialize()`**: Returns a table containing only schema properties marked with `Persist = true`.
 *   **`Deserialize(data)`**: Loads values from a table into the entity, only applying keys that exist in the schema and are marked `Persist = true`.
+
+#### Serialize / Deserialize with metadata
+
+When persisted via `EntityPersistence`, the payload includes a `metadata` envelope alongside the serialized data. Your entity's `Serialize` and `Deserialize` are called with the raw `data` field; metadata is handled by the persistence layer, not the entity. However, if you need to inspect or attach metadata manually:
+
+```lua
+-- Serialize returns only Persist = true schema fields
+local snapshot = entity:Serialize()
+-- snapshot = { Health = 80, Gold = 250 }  (only Persist = true keys)
+
+-- Deserialize from a raw data table (e.g., loaded from DataStore)
+entity:Deserialize({ Health = 80, Gold = 250 })
+-- Only schema fields with Persist = true are applied; others are silently ignored
+
+-- When EntityPersistence wraps these calls the stored JSON is:
+-- { version = 1, updatedAt = 1700000000, data = { Health=80, Gold=250 }, meta = { SavedBy="Server" } }
+-- Your Serialize/Deserialize only see the inner `data` table.
+```
+
+> [!NOTE]
+> `Deserialize` does **not** call `UpdateEntity`. It writes directly into the entity's `Data` table. No `StateUpdated` signal fires and no `ApplyChanges` call is made. This is intentional for initial hydration where you want to set baseline data without triggering downstream effects.
 
 ### `GetRawData()`
 *   **Summary**: Returns the internal committed data table directly (not the pending changes). This allows fast lookups without going through the proxy `__index` chain.
@@ -157,8 +220,31 @@ When you write `entity.SomeKey = value`, the proxy:
 *   **Read Operations**: Locking entities just to read their data (unnecessary contention).
 
 ### `Manage(object)`
-*   **Summary**: Registers a disposable object (Connection, Instance, Function) to be cleaned up when the entity is destroyed.
-*   **Return**: `object`
+*   **Summary**: Registers a disposable object to be cleaned up when the entity is destroyed. Accepts four shapes:
+    *   **`Instance`** — calls `:Destroy()` on teardown.
+    *   **`RBXScriptConnection`** — calls `:Disconnect()` on teardown.
+    *   **`() -> ()`** — calls the function directly on teardown.
+    *   **`{ Destroy: (any) -> () }`** — any table with a `Destroy` method (e.g., custom Signal, FSM, entity) — calls `obj:Destroy()` on teardown.
+*   **Return**: `object` (the same object, enabling inline registration)
+
+```lua
+-- Instance
+entity:Manage(workspace:FindFirstChild("Marker"))
+
+-- RBXScriptConnection
+entity:Manage(workspace.ChildAdded:Connect(function(child)
+    print("new child:", child.Name)
+end))
+
+-- Plain function (teardown callback)
+entity:Manage(function()
+    print("Entity", entity.Name, "is being destroyed")
+end)
+
+-- Table with :Destroy() — e.g., a child FSM
+local fsm = MyFSMClass.new({ Id = "child", Name = "ChildFSM" })
+entity:Manage(fsm)   -- fsm:Destroy() called when entity tears down
+```
 
 ### `OnCleanup()`
 *   **Summary**: Abstract method. Subclasses should override this for custom teardown logic.
@@ -294,6 +380,7 @@ When an entity is acquired from the entity pool (via `Factory` after a previous 
 
 | Method | Role |
 | :--- | :--- |
+| `Initialize(Util)` | Static module init (called by Orchestrator) |
 | `Extend(extensionParams)` | Factory: creates new Entity class |
 | `new(params, class?)` | Internal constructor |
 | `UpdateEntity(lockingCallerId?)` | Commits pending changes |
@@ -316,3 +403,36 @@ When an entity is acquired from the entity pool (via `Factory` after a previous 
 
 > [!CAUTION]
 > **Immutability**: By default, Entities are immutable unless you override `ApplyChanges`. Attempting to call `UpdateEntity` without an `ApplyChanges` override will **log an error and return `false`** (it does not throw).
+
+---
+
+## ⚠️ Common Pitfalls
+
+1. **Lock leak on uncaught error** — If code between `AcquireLock` and `ReleaseLock` throws, the entity stays permanently locked. Wrap the critical section in `pcall` and release the lock in the error path.
+
+2. **Mid-iteration mutation in `ApplyChanges`** — Calling `UpdateEntity()` from inside `ApplyChanges` creates a recursive commit cycle: `UpdateEntity → ApplyChanges → UpdateEntity → ...`. Guard with a `_isApplying` flag if you must trigger a secondary commit.
+
+3. **Forgetting to override `ApplyChanges`** — Without an `ApplyChanges` override, `UpdateEntity` always returns `false` and logs an error. This is by design to prevent "headless" entities from making silent commits, but it surprises first-time users.
+
+4. **Writing to a pooled entity's old signals** — After `PoolEntity` and re-acquisition via `CreateEntity`, the old `StateUpdated` / `Destroyed` signals are replaced. Connections made before pooling are dead. Always re-attach listeners after pool reuse.
+
+5. **Mutating `GetRawData()` directly** — `GetRawData()` returns the live internal `Data` table. Writing to it bypasses schema validation, pending-key tracking, and replication. Always use property assignment + `UpdateEntity()`.
+
+6. **Setting a schema property to `nil` and not calling `UpdateEntity`** — `entity.Prop = nil` is staged (tracked in `_pendingKeys`), but the nil-clear is only committed when `UpdateEntity` is called. Reading `entity.Prop` after the assignment but before `UpdateEntity` returns the schema `Default`, not `nil`.
+
+7. **Expecting `Deserialize` to trigger `ApplyChanges`** — `Deserialize` hydrates `Data` directly without invoking the commit pipeline. If you need `ApplyChanges` to run after hydration, call `UpdateEntity()` explicitly on all fields after `Deserialize`.
+
+8. **Using `Type = "Instance"` for transient references** — Instance references are not serialized/replicated in the standard pipeline. `Persist = true` on an Instance field will cause `Serialize()` to try to include a Roblox Instance in a table intended for JSON encoding, which will fail or produce a useless reference.
+
+9. **Not providing an `Instance` in `Context`** — `CreateEntity` passes `Context.Instance` to `new`. If `Instance` is nil, the ancestry listener is skipped (no auto-destroy on removal), and `GetRawData` Instance reads via `pcall` silently return nil.
+
+10. **Calling `Destroy` inside a `StateUpdated` handler** — `StateUpdated` fires while `IsValid` is still `true` (signal fires before `IsValid` is flipped). Calling `Destroy` inside the handler is safe but note that `Destroy` is re-entrant-safe; subsequent `StateUpdated` firings in the same frame will be no-ops.
+
+---
+
+## 🔗 See Also
+
+- [Replication Pipeline](Replication-Pipeline) — how `StateUpdated` changes propagate to clients
+- [API: EntityPersistence](API-EntityPersistence) — `Save`, `Load`, `Update`, `Delete` for DataStore integration
+- [Pooling Strategy](Pooling-Strategy) — when and how to use `PoolEntity` for entity recycling
+- [Architecture](Architecture) — full framework topology and data flow

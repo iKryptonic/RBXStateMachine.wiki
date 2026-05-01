@@ -103,7 +103,10 @@ shared.FSM.Settings.DataStore = {
 
 ## 📡 Remote / Static String Settings
 
-Network identifiers used by the framework's remote communication layer. Defined in `shared.FSM.Settings.StaticStrings`.
+Network identifiers used by the framework's remote communication layer. Located under `Settings.StaticStrings.Instance`.
+
+> [!NOTE]
+> `Settings.StaticStrings` has two sub-namespaces: `.Instance` (network names — user-configurable) and `.Error` (internal error message templates — do not modify these).
 
 | Key | Default | Description |
 | :--- | :--- | :--- |
@@ -112,6 +115,8 @@ Network identifiers used by the framework's remote communication layer. Defined 
 | `EntityUpdateEventName` | `"EntityUpdateEvent"` | RemoteEvent name for entity replication. |
 | `EntityCommandEventName` | `"EntityCommandEvent"` | RemoteEvent name for client-to-server entity commands. |
 | `ResetDataStoreAccessCountTaskName` | `"ResetDataStoreAccessCount"` | Scheduler task name for the DataStore access counter reset. |
+
+Access path: `shared.FSM.Settings.StaticStrings.Instance.OrchestratorEventName` (and so on).
 
 > [!CAUTION]
 > Changing remote names after `RegisterComponents()` has no effect — remotes are created during bootstrap. Change them in `Settings.luau` before initialization.
@@ -170,26 +175,90 @@ shared.FSM.Settings.FSMSettings.LogLevel = 3  -- Errors only
 
 ---
 
+## 🎛️ Settings Tuning Recipes
+
+Three common presets for different deployment contexts. Apply before `RegisterComponents()`.
+
+### Production-Quiet
+
+Suppress all non-error logging to minimize overhead in live games.
+
+```lua
+local settings = shared.FSM.Settings
+settings.FSMSettings.LogLevel          = 3     -- Errors only
+settings.FSMSettings.Debug             = false -- Disable FSM debug output
+settings.Logger.DebuggingEnabled       = false -- Disable debug-level log output
+settings.Logger.MinimumLoggingLevel    = 3     -- Errors only
+settings.ServiceManager.Enabled        = false -- Disable dev UI (server has no use for it)
+```
+
+### Dev-Verbose
+
+Full debug output during local development and QA testing.
+
+```lua
+local settings = shared.FSM.Settings
+settings.FSMSettings.LogLevel          = 0     -- DEBUG: all internal timings and transitions
+settings.FSMSettings.Debug             = true
+settings.Logger.DebuggingEnabled       = true
+settings.Logger.MinimumLoggingLevel    = 0     -- All log levels shown
+```
+
+### Performance-Critical Server
+
+Tighter Scheduler budget and non-essential subsystems disabled.
+
+```lua
+-- Apply before RegisterComponents():
+local settings = shared.FSM.Settings
+settings.Scheduler.FrameBudget         = 0.008 -- 8 ms budget (stricter than default 15 ms)
+settings.FSMSettings.LogLevel          = 2     -- WARN and above only
+settings.ServiceManager.Enabled        = false -- No dev UI on server
+
+FSM.Orchestrator:RegisterComponents()
+
+-- Re-apply Scheduler budget after bootstrap:
+shared.FSM.Scheduler:Initialize(settings.Scheduler)
+shared.FSM.Scheduler:Start()
+```
+
+---
+
+> [!NOTE]
+> **ActorPool capacity** is determined by the `workers` array passed to `ActorPool.new(workers)` at construction time — it is not a runtime setting. To change pool capacity, create a new `ActorPool` with a different worker count. `TaskPool` capacity inside the Scheduler is likewise a compile-time constant, not a tunable. See [Performance-Tuning](Performance-Tuning) for guidance on these constraints.
+
+---
+
 ## 📋 Full Settings Reference
 
-| Category | Key | Default | Mutable at Runtime? |
+| Category | Key | Default | When to Change |
 | :--- | :--- | :--- | :--- |
-| FSMSettings | `LogLevel` | `1` | Yes |
-| FSMSettings | `Debug` | `true` | Yes |
-| Logger | `DebuggingEnabled` | `true` | Yes |
-| Logger | `MinimumLoggingLevel` | `3` | Yes |
-| Scheduler | `FrameBudget` | `0.015` | Via `Initialize()` |
-| DataStore | `DataStoreName` | `"EntityPersistence"` | Before bootstrap only |
-| DataStore | `KeyPrefix` | `"Entity"` | Before bootstrap only |
-| DataStore | `PersistenceEnabled` | `true` | Before bootstrap only |
-| DataStore | `ResetAccessCountIntervalInSeconds` | `60` | Before bootstrap only |
-| Orchestrator | `MaxSanitizationDepth` | `8` | Yes |
-| ServiceManager | `Enabled` | `true` | Before bootstrap only |
-| StaticStrings | `OrchestratorEventName` | `"OrchestratorEvent"` | Before bootstrap only |
-| StaticStrings | `OrchestratorFunctionName` | `"OrchestratorFunction"` | Before bootstrap only |
-| StaticStrings | `EntityUpdateEventName` | `"EntityUpdateEvent"` | Before bootstrap only |
-| StaticStrings | `EntityCommandEventName` | `"EntityCommandEvent"` | Before bootstrap only |
-| StaticStrings | `ResetDataStoreAccessCountTaskName` | `"ResetDataStoreAccessCount"` | Before bootstrap only |
+| FSMSettings | `LogLevel` | `1` | Hot-applicable — takes effect immediately |
+| FSMSettings | `Debug` | `true` | Hot-applicable — takes effect immediately |
+| Logger | `DebuggingEnabled` | `true` | Hot-applicable — takes effect immediately |
+| Logger | `MinimumLoggingLevel` | `3` | Hot-applicable — takes effect immediately |
+| Scheduler | `FrameBudget` | `0.015` | Re-call `Scheduler:Initialize()` after bootstrap |
+| DataStore | `DataStoreName` | `"EntityPersistence"` | Before `RegisterComponents()` only |
+| DataStore | `KeyPrefix` | `"Entity"` | Before `RegisterComponents()` only |
+| DataStore | `PersistenceEnabled` | `true` | Before `RegisterComponents()` only |
+| DataStore | `ResetAccessCountIntervalInSeconds` | `60` | Before `RegisterComponents()` only |
+| Orchestrator | `MaxSanitizationDepth` | `8` | Hot-applicable — takes effect immediately |
+| ServiceManager | `Enabled` | `true` | Before `RegisterComponents()` only |
+| StaticStrings.Instance | `OrchestratorEventName` | `"OrchestratorEvent"` | Before `RegisterComponents()` only; server restart required |
+| StaticStrings.Instance | `OrchestratorFunctionName` | `"OrchestratorFunction"` | Before `RegisterComponents()` only; server restart required |
+| StaticStrings.Instance | `EntityUpdateEventName` | `"EntityUpdateEvent"` | Before `RegisterComponents()` only; server restart required |
+| StaticStrings.Instance | `EntityCommandEventName` | `"EntityCommandEvent"` | Before `RegisterComponents()` only; server restart required |
+| StaticStrings.Instance | `ResetDataStoreAccessCountTaskName` | `"ResetDataStoreAccessCount"` | Before `RegisterComponents()` only |
 
 > [!TIP]
 > For most projects, the defaults work well. Only customize these if you have specific naming conventions, performance requirements, or multiple framework instances.
+
+---
+
+## 🔗 See Also
+
+- [Performance-Tuning](Performance-Tuning) — FrameBudget, Priority, ActorPool sizing, profiling
+- [API-Orchestrator](API-Orchestrator) — `RegisterComponents()` and bootstrap lifecycle
+- [API-Scheduler](API-Scheduler) — `Initialize()`, `Start()`, task scheduling
+- [Pooling-Strategy](Pooling-Strategy) — ActorPool patterns and capacity planning
+- [Best-Practices](Best-Practices) — Production configuration recommendations

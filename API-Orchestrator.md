@@ -7,6 +7,21 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
 
 ---
 
+## 🗂️ Method Category Index
+
+| Category | Methods |
+| :--- | :--- |
+| **Lifecycle** | `RegisterComponents` |
+| **Entity** | `CreateEntity`, `GetEntity`, `DeleteEntity`, `DeleteAllEntities`, `PoolEntity`, `GetEntities` |
+| **FSM** | `CreateStateMachine`, `GetStateMachine`, `CancelStateMachine`, `RetryStateMachine`, `CancelAll`, `GetStateMachines` |
+| **Network** | `RegisterEntityCommandCallback`, `ServerCommandEntity`, `RegisterServerRequestCallback`, `ServerRequest`, `ServerRequestAsync`, `BroadcastEntityCommand` |
+| **EventBus** | `RegisterEventBus`, `GetEventBus`, `FireEventBus`, `AwaitEventBus`, `UnregisterEventBus` |
+| **Client** | `AttachServiceManager` |
+
+---
+
+---
+
 ## 🏗️ Creation & Lifecycle
 
 ### `RegisterComponents()`
@@ -83,7 +98,52 @@ The **Orchestrator** is the microkernel of the framework. It manages the lifecyc
 *   **Never Started**: Creating machines but never calling Start() (wastes memory).
 *   **Client Heavy Logic**: Running complex state machines on client (should be server-authoritative).
 
----
+### `GetEntity(id)`
+*   **Layer**: Shared
+*   **Summary**: Returns the active entity for the given ID, or `nil` if not found.
+*   **Parameters**: `id` (string): The entity's unique identifier.
+*   **Return**: `Entity?`
+
+### `GetStateMachine(id)`
+*   **Layer**: Shared
+*   **Summary**: Returns the active state machine for the given ID, or `nil` if not found.
+*   **Parameters**: `id` (string): The state machine's unique identifier.
+*   **Return**: `StateMachine?`
+
+### `GetEntities()`
+*   **Layer**: Shared
+*   **Summary**: Returns a shallow copy of the active entity registry as `{ [id]: Entity }`.
+*   **Return**: `{ [string]: Entity }`
+
+> [!NOTE]
+> The returned table is a snapshot. Mutating it does not affect the registry. Entities created or deleted after this call are not reflected in the returned table.
+
+### `GetStateMachines()`
+*   **Layer**: Shared
+*   **Summary**: Returns a shallow copy of all currently active state machines as `{ [id]: StateMachine }`.
+*   **Return**: `{ [string]: StateMachine }`
+
+### `DeleteEntity(id)`
+*   **Layer**: Shared
+*   **Summary**: Destroys an active entity by ID. Fires persistence save (if persistent), broadcasts `"OnEntityDestroyed"` to clients, and removes it from the registry.
+*   **Parameters**: `id` (string): The entity's unique identifier.
+*   **Return**: `boolean` — `true` if found and destroyed, `false` if not found.
+
+### `DeleteAllEntities()`
+*   **Layer**: Shared
+*   **Summary**: Iterates a snapshot of all active entities and calls `DeleteEntity` on each. Uses snapshot iteration to avoid modifying the registry while iterating.
+*   **Return**: `boolean`
+
+### `CancelStateMachine(id)`
+*   **Layer**: Shared
+*   **Summary**: Calls `Cancel()` on the active state machine with the given ID, then unregisters it.
+*   **Parameters**: `id` (string): The state machine's unique identifier.
+*   **Return**: `boolean` — `true` if found and cancelled.
+
+### `CancelAll()`
+*   **Layer**: Shared
+*   **Summary**: Iterates a snapshot of all active state machines and calls `Cancel()` on each. Safe to call during shutdown.
+*   **Return**: `boolean`
 
 ## 📡 Networking Methods (Client-Server)
 
@@ -338,3 +398,13 @@ The scheduler is accessible at `shared.fsm.Scheduler` after bootstrap.
 | `StartServiceManagerAPI()` | Internal (Server) | `()` |
 | `HandleReplication(id, changes, schema)` | Internal (Client) | `(string, table, table)` |
 | `SyncEntitiesFromServer()` | Internal (Client) | `()` |
+
+---
+
+## 🔗 See Also
+
+- [API: NetworkManager](API-NetworkManager) — low-level remote event and function wiring
+- [API: ServiceManager](API-ServiceManager) — developer dashboard and client-side service proxy
+- [Replication Pipeline](Replication-Pipeline) — how entity changes propagate from server to clients
+- [Pooling Strategy](Pooling-Strategy) — entity pooling patterns and `PoolEntity` lifecycle
+- [Architecture](Architecture) — full framework topology and initialization order

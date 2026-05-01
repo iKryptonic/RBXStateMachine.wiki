@@ -32,6 +32,11 @@ Quick-reference for every public method in RBXStateMachine. Click module names f
 | `ServerRequestAsync` | `(requestName, ...)` | Client |
 | `BroadcastEntityCommand` | `(requestType, entityId, ...)` | Server |
 
+### Client
+| Method | Signature | Notes |
+| :--- | :--- | :--- |
+| `AttachServiceManager` | `()` | Client-only; attaches dev ServiceManager UI |
+
 ### Pooling
 | Method | Signature | Returns |
 | :--- | :--- | :--- |
@@ -81,6 +86,13 @@ Quick-reference for every public method in RBXStateMachine. Click module names f
 | `OnCleanup` | `()` | Override for custom teardown |
 | `Destroy` | `()` | Full teardown |
 
+### Static (Manual Stepping)
+| Method | Signature | Notes |
+| :--- | :--- | :--- |
+| `DisableInternalLoop` | `()` | Stop the built-in `Heartbeat` loop |
+| `EnableInternalLoop` | `()` | Re-enable the built-in `Heartbeat` loop |
+| `Step` | `(dt: number)` | Manually advance all active FSMs by `dt` seconds |
+
 ### Signals
 | Signal | Fires When |
 | :--- | :--- |
@@ -104,7 +116,6 @@ Quick-reference for every public method in RBXStateMachine. Click module names f
 | `GetValidProperties` | `()` | `{ [string]: PropertyDef }` |
 | `Serialize` | `()` | `{ [string]: any }` |
 | `Deserialize` | `(data: { [string]: any })` | `void` |
-| `GetRawData` | `()` | `{ [string]: any }` |
 
 ### Properties
 | Property | Type | Notes |
@@ -149,6 +160,8 @@ Quick-reference for every public method in RBXStateMachine. Click module names f
 | `GenerateKey` | `()` | `string` (GUID) |
 | `PrunePool` | `()` | `void` |
 | `CheckAdmin` | `(player: Player)` | `boolean` |
+| `Stop` | `()` | `void` |
+| `AddToHistory` | `(task: Task)` | `void` |
 
 ---
 
@@ -156,11 +169,17 @@ Quick-reference for every public method in RBXStateMachine. Click module names f
 
 | Method | Signature | Returns |
 | :--- | :--- | :--- |
+| `new` | `()` | `Signal` |
 | `Connect` | `(handler: (...any) -> ())` | `Connection` |
 | `Once` | `(handler: (...any) -> ())` | `Connection` |
 | `Fire` | `(...any)` | `void` |
 | `Wait` | `()` | `...any` |
 | `Destroy` | `()` | `void` |
+
+### Connection
+| Method | Signature | Notes |
+| :--- | :--- | :--- |
+| `Disconnect` | `()` | Unsubscribes the handler; safe to call multiple times |
 
 ---
 
@@ -223,11 +242,77 @@ Quick-reference for every public method in RBXStateMachine. Click module names f
 
 | Method | Signature | Returns |
 | :--- | :--- | :--- |
+| `Initialize` | `(Util)` | `void` |
 | `Get` | `(typeName, name)` | `class table` |
 | `GetAll` | `(typeName)` | `{ [string]: class }` |
 | `CompileFolder` | `(folder: Folder)` | `void` |
+| `CreateEntity` | `(params)` | `Entity?` |
+| `CreateStateMachine` | `(params)` | `StateMachine?` |
 
 ---
 
 > [!TIP]
 > For full parameter details, return types, and use-case guidance, click the module name to visit its dedicated page. For type definitions, see [API Types](API-Types).
+
+---
+
+## 📡 [NetworkManager](API-NetworkManager)
+
+NetworkManager is the internal RPC layer. You typically interact with it through Orchestrator methods (`ServerRequest`, `BroadcastEntityCommand`, `RegisterEntityCommandCallback`, etc.) rather than directly. See [API-NetworkManager](API-NetworkManager) for the full surface and [Replication-Pipeline](Replication-Pipeline) for the data-flow diagram.
+
+---
+
+## 🎭 [ActorPool](API-ActorPool)
+
+Round-robin parallel job dispatcher built on Roblox Actors.
+
+| Method | Signature | Returns |
+| :--- | :--- | :--- |
+| `new` | `(workers: { Actor })` | `ActorPool` |
+| `Submit` | `(job: { name: string, input: any })` | `{ ok: boolean, output: any?, error: string? }` |
+
+> [!NOTE]
+> Pool capacity equals the number of `workers` passed to `new()`. This is fixed at construction — it is not a runtime setting. See [API-ActorPool](API-ActorPool) and [Pooling-Strategy](Pooling-Strategy).
+
+---
+
+## 🔧 [ServiceManager](API-ServiceManager)
+
+Client-only dev/debug sidecar UI. Attach it with `Orchestrator:AttachServiceManager()`. See [API-ServiceManager](API-ServiceManager) for all 8 public methods.
+
+| Method | Signature | Notes |
+| :--- | :--- | :--- |
+| `GetOrchestrator` | `()` | Returns Orchestrator reference |
+| `GetFactory` | `()` | Returns Factory reference |
+| `Request` | `(requestName, ...)` | Typed server request |
+| `GetServerSyncData` | `()` | Latest server sync payload |
+| `CreateEntityFromFactory` | `(classOrName, params)` | Client-side entity creation |
+| `CreateStateMachineFromFactory` | `(classOrName, params)` | Client-side FSM creation |
+| `ClearConnections` | `(connections?)` | Disconnect and nil an array of connections |
+| `Toast` | `(Message, Type?)` | Show a toast notification |
+
+---
+
+## 📖 Concept Pages
+
+| Page | What You'll Find |
+| :--- | :--- |
+| [Architecture](Architecture) | System overview, bootstrap flow, component relationships |
+| [Hierarchical-FSM](Hierarchical-FSM) | `AddSubMachine` patterns, nested state machines |
+| [Replication-Pipeline](Replication-Pipeline) | Entity replication, NetworkManager internals |
+| [Pooling-Strategy](Pooling-Strategy) | `PoolEntity` patterns, ActorPool design |
+| [Performance-Tuning](Performance-Tuning) | FrameBudget, Priority, ActorPool sizing, profiling |
+| [Best-Practices](Best-Practices) | Anti-patterns, recommended patterns |
+| [Production-Readiness](Production-Readiness) | Security, DataStore, logging in production |
+| [Debugging](Debugging) | ServiceManager, log inspection, FSM visualizer |
+| [Versioning](Versioning) | Entity `Version`, schema migration |
+| [FAQ](FAQ) | Common questions and gotchas |
+
+---
+
+## 🔗 See Also
+
+- [API-Settings](API-Settings) — framework configuration and tuning recipes
+- [API-Types](API-Types) — shared type definitions
+- [Architecture](Architecture) — how all components fit together
+- [Best-Practices](Best-Practices) — recommended patterns and anti-patterns

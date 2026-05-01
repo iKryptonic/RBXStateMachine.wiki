@@ -1,3 +1,3 @@
 ---
 
-**Quick Links**: [Home](Home) · [Quick Start](Quick-Start) · [API Reference](API-Reference) · [Examples](Examples) · [FAQ](FAQ) · [Glossary](Glossary) · [Architecture](Architecture)
+**Quick Links**: [Home](Home) · [Quick Start](Quick-Start) · [API Reference](API-Reference) · [Architecture](Architecture) · [Performance Tuning](Performance-Tuning) · [Examples](Examples) · [FAQ](FAQ) · [Glossary](Glossary)

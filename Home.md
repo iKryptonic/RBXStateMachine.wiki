@@ -55,12 +55,16 @@ The Pulse handles **performance**. In a game with 500 NPCs, running logic for ev
 **Estimated time**: 8-12 hours
 
 1.  **[System Architecture](Architecture)**: Deep dive into the "4 Pillars" and runtime flow
-2.  **[EntityPersistence API](API-EntityPersistence)**: Add save/load to your entities
-3.  **[Scheduler API](API-Scheduler)**: Optimize performance with frame budgeting
-4.  **[BehaviorTree API](API-BehaviorTree)**: Build complex AI decision trees
-5.  **Practice**: Build an NPC with patrol/chase/attack states and persistence
-6.  **[Signal API](API-Signal)**: Implement event-driven communication
-7.  **[Tests](Tests)**: Write tests for your custom components
+2.  **[Replication Pipeline](Replication-Pipeline)**: Understand how state changes propagate to clients
+3.  **[Hierarchical FSM](Hierarchical-FSM)**: Nest sub-machines for complex AI states
+4.  **[EntityPersistence API](API-EntityPersistence)**: Add save/load to your entities
+5.  **[Scheduler API](API-Scheduler)**: Optimize performance with frame budgeting
+6.  **[Performance Tuning](Performance-Tuning)**: Frame budget tuning, profiling, and capacity planning
+7.  **[Pooling Strategy](Pooling-Strategy)**: Recycle entities for high-frequency spawning
+8.  **[BehaviorTree API](API-BehaviorTree)**: Build complex AI decision trees
+9.  **Practice**: Build an NPC with patrol/chase/attack states and persistence
+10. **[Signal API](API-Signal)**: Implement event-driven communication
+11. **[Tests](Tests)**: Write tests for your custom components
 
 **Goal**: Build production-ready NPCs and game systems with persistence and performance optimization.
 
@@ -73,11 +77,15 @@ The Pulse handles **performance**. In a game with 500 NPCs, running logic for ev
 1.  **[API Reference](API-Reference)**: Complete API cheatsheet for daily use
 2.  **[Settings & Configuration](API-Settings)**: Fine-tune framework behavior
 3.  **[Types](API-Types)**: Full TypeScript-style type definitions for strict mode
-4.  **Read the source code**: Study FSM folder structure for internals
-5.  **[Testing](Tests)**: Study the test suite to understand edge cases
-6.  **[FAQ & Troubleshooting](FAQ)**: Deep dive into tricky edge cases
-7.  **Build extensions**: Custom factory loaders, pooling systems, A* integration
-8.  **Contribute**: Submit improvements to the framework
+4.  **[NetworkManager API](API-NetworkManager)**: Low-level RPC and EventBus wiring
+5.  **[ActorPool API](API-ActorPool)**: Parallel task execution via Roblox Actors
+6.  **[ServiceManager API](API-ServiceManager)**: Dev console, server sync data, and cross-service proxy
+7.  **[Performance Tuning](Performance-Tuning)**: Advanced profiling, pool sizing, and scheduler tuning
+8.  **Read the source code**: Study FSM folder structure for internals
+9.  **[Testing](Tests)**: Study the test suite to understand edge cases
+10. **[FAQ & Troubleshooting](FAQ)**: Deep dive into tricky edge cases
+11. **Build extensions**: Custom factory loaders, pooling systems, A* integration
+12. **Contribute**: Submit improvements to the framework
 
 **Goal**: Become a framework expert and contributor.
 
@@ -95,7 +103,13 @@ Jump directly to what you need:
 | Troubleshooting | [FAQ & Troubleshooting](FAQ) or [Debugging](Debugging) |
 | Framework terminology | [Glossary](Glossary) |
 | Migration guides | [Data Versioning & Migrations](Versioning) |
-| Performance tuning | [Scheduler API](API-Scheduler) + [Architecture](Architecture) |
+| Performance tuning | [Performance Tuning](Performance-Tuning) |
+| Replication details | [Replication Pipeline](Replication-Pipeline) |
+| Parallel work | [ActorPool API](API-ActorPool) |
+| FSM nesting | [Hierarchical FSM](Hierarchical-FSM) |
+| Entity pooling | [Pooling Strategy](Pooling-Strategy) |
+| Network details | [NetworkManager API](API-NetworkManager) |
+| Dev console | [ServiceManager API](API-ServiceManager) |
 | Production checklist | [Production Readiness](Production-Readiness) |
 
 ---

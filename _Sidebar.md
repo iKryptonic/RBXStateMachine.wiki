@@ -8,6 +8,9 @@
 
 ### 🧠 Core Concepts
 *   [System Architecture](Architecture)
+*   [Hierarchical FSM](Hierarchical-FSM)
+*   [Replication Pipeline](Replication-Pipeline)
+*   [Pooling Strategy](Pooling-Strategy)
 *   [Registration & Implementation](Registration-Guide)
 *   [Glossary & Terminology](Glossary)
 
@@ -22,6 +25,8 @@
 *   [Signals & Events](API-Signal)
 *   [Behavior Trees](API-BehaviorTree)
 *   [Factory](API-Factory)
+*   [NetworkManager](API-NetworkManager)
+*   [ActorPool](API-ActorPool)
 
 ---
 
@@ -32,12 +37,18 @@
 
 ---
 
-### 🛠️ Reference
-*   [API Type Definitions](API-Types)
+### ⚙️ Operations
 *   [Settings & Configuration](API-Settings)
-*   [Logger](API-Logger)
-*   [Best Practices & Patterns](Best-Practices)
+*   [Performance Tuning](Performance-Tuning)
 *   [Production Readiness](Production-Readiness)
 *   [Debugging & Logging](Debugging)
-*   [FAQ & Troubleshooting](FAQ)
+*   [ServiceManager](API-ServiceManager)
+*   [Logger](API-Logger)
 *   [Testing & Validation](Tests)
+
+---
+
+### 📚 Reference
+*   [API Type Definitions](API-Types)
+*   [Best Practices & Patterns](Best-Practices)
+*   [FAQ & Troubleshooting](FAQ)

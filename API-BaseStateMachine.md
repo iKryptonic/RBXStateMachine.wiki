@@ -4,11 +4,28 @@
 The **BaseStateMachine** is the abstract foundation for all logic controllers. It manages time, priority-based updates, and transition safety.
 
 > [!IMPORTANT]
-> **Docs audit note (2026-02)**: This page reflects `FSM/Factory/BaseStateMachine.luau`.
+> **Docs audit note (2026-02)**: This page reflects `FSM/Orchestrator/Core/Factory/BaseStateMachine.luau`.
 
 ---
 
 ## 🏗️ Creation & Registration
+
+### `Initialize(Util)`
+*   **Summary**: Static module initializer called once by the Orchestrator during `RegisterComponents()`. Sets up the shared Logger, Signal, and Settings references used by all BaseStateMachine instances. You do not call this manually.
+*   **Parameters**: `Util` (table): The framework kernel object exposing `Logger`, `Signal`, and `Settings`.
+*   **Behavior**: Idempotent — sets `Initialized = true` on first call; subsequent calls are no-ops.
+
+### `new(params)`
+*   **Summary**: Creates a new instance of an FSM class produced by `Extend`. Called internally by the Factory or by you directly when not using the Orchestrator.
+*   **Parameters**:
+    *   `params.Id` (string): Unique identifier for this instance.
+    *   `params.Name` (string): Display name (used in logs).
+    *   `params.ValidStates` ({string}?): Override class-level valid states for this instance.
+    *   `params.TerminalStates` ({string}?): Override class-level terminal states.
+    *   `params.InitialState` (string?): Override default start state.
+    *   `params.Context` ({[any]: any}?): Initial context values.
+    *   `params.Priority` (number?): Override class-level update priority.
+*   **Return**: `BaseStateMachine` instance (not yet started — call `Start()` to begin execution).
 
 ### `Extend(extensionParams)`
 *   **Summary**: Factory method to create a new FSM class.
@@ -115,6 +132,27 @@ When a machine's `Priority > 1`, delta time is **accumulated** across skipped fr
 *   **Invalid States**: Transitioning to non-existent states (will error if validOutcomes is set).
 *   **Ignoring WaitSpan semantics**: Calling `ChangeState` repeatedly while using `WaitSpan` can cancel previously delayed transitions.
 
+### `Log(params)`
+*   **Summary**: Writes a structured log entry via the entity's internal Logger instance.
+*   **Parameters**:
+    *   `params.Level` (string): Severity level — `"INFO"`, `"WARN"`, or `"ERROR"`.
+    *   `params.Message` (string): Human-readable message.
+    *   `params.Data` (any?): Optional extra data attached to the log entry.
+*   **Behavior**: Logs are written to `self.Logger.History` (circular buffer, 500 entries). `Fail()` auto-collects all `ERROR`-level entries from this history.
+
+#### ✅ Best Use Cases
+*   **State Transitions**: Logging when and why the machine enters each state.
+*   **Error Conditions**: Using `ERROR` level for conditions that indicate failure (auto-collected by `Fail()`).
+*   **Diagnostic Checkpoints**: Logging context values or computed results at key decision points.
+
+#### 💡 Suggested Use Cases
+*   **Timing Information**: Logging elapsed time in long-running states for performance analysis.
+*   **External Events**: Logging incoming triggers that drive transitions.
+
+#### ❌ Poor Use Cases
+*   **Every Frame**: Logging inside `_Update` on every tick floods the 500-entry circular buffer instantly.
+*   **Sensitive Data**: Storing player credentials or secrets in log entries (history is exposed via `GetSyncData`).
+
 ---
 
 ## 🏁 Completion & Teardown
@@ -129,13 +167,52 @@ When a machine's `Priority > 1`, delta time is **accumulated** across skipped fr
     3. Removes the machine from the centralized update loop.
     4. Calls `OnCleanup()`.
 
+#### ✅ Best Use Cases
+*   **`Finish()`**: Calling when the machine reached a successful end-state programmatically (e.g., quest completed, task done).
+*   **`Fail(reason?)`**: Calling when an unrecoverable error is detected — the auto-collected ERROR logs provide a ready-made audit trail.
+*   **`Cancel()`**: Calling in response to an external abort signal (player leaves, game resets) — safe to call even on inactive machines.
+
+#### 💡 Suggested Use Cases
+*   **`Fail()`** after a `pcall` failure inside a state — pass the error message as `reason`.
+*   **`Cancel()`** from a parent FSM when a child sub-machine should be torn down.
+
+#### ❌ Poor Use Cases
+*   **Calling multiple terminals**: Calling `Finish()` then `Cancel()` on the same machine — the second call is effectively a no-op due to `_cancelledFired`/`IsActive` guards, but it signals confused ownership.
+*   **Inside `OnEnter` synchronously**: Prefer `terminalStates` declarations instead of calling `Finish()`/`Fail()` inside `OnEnter` — it's functionally equivalent but harder to trace.
+
 ### `OnCleanup()`
 *   **Summary**: Virtual/abstract method called during `_Teardown()`. Override in subclasses to perform custom cleanup logic.
 *   **Note**: This is called on every terminal event (Finish, Fail, Cancel, Destroy), not just Destroy.
 
+#### ✅ Best Use Cases
+*   **Disconnecting external signals**: Disconnecting `RBXScriptConnection`s that were set up in `RegisterStates` or `Start`.
+*   **Releasing shared resources**: Unlocking entities, freeing handles, or clearing references held by the FSM.
+*   **Logging teardown reason**: Logging the final state or context values for post-mortem diagnostics.
+
+#### 💡 Suggested Use Cases
+*   **Notifying observers**: Firing a framework-level signal so other systems know this machine has torn down.
+*   **Cleanup of UI**: Hiding or destroying UI that the FSM created.
+
+#### ❌ Poor Use Cases
+*   **Restarting the machine from `OnCleanup`**: The machine is already in teardown — calling `Start()` here creates a dangling new instance with no connection to the registry.
+*   **Long-running yields**: `OnCleanup` runs synchronously; yielding here delays the full `Destroy` chain.
+
 ### `Manage(object) / Destroy()`
 *   **`Manage(object)`**: Registers a disposable for cleanup when `Destroy()` is called.
 *   **`Destroy()`**: Idempotent (double-calling is safe due to `_destroyed` guard). Calls `_Teardown()`, then cleans up all managed objects (each individually `pcall`-wrapped — one failure doesn't skip remaining tasks) and destroys all signals. This is a permanent operation.
+
+#### ✅ Best Use Cases
+*   **Connections created in `RegisterStates`**: `Manage` any `RBXScriptConnection` made inside your state definitions so they auto-disconnect on teardown.
+*   **Child FSMs**: `Manage` sub-machine instances so they're destroyed when the parent tears down.
+*   **Roblox Instances**: `Manage` temporary Instances (sound emitters, highlight objects) created by the FSM.
+
+#### 💡 Suggested Use Cases
+*   **Signal connections on the entity**: Connecting to `entity.StateUpdated` from within the FSM — `Manage` the connection to avoid leaks.
+*   **Timers or coroutines**: Tracking thread references via a wrapper table with a `Destroy` method.
+
+#### ❌ Poor Use Cases
+*   **Shared objects**: `Manage`-ing an Instance owned by another system — `Destroy()` will try to `:Destroy()` or disconnect it.
+*   **Registering after teardown**: Calling `Manage` after `Destroy()` has already been called — the object will never be cleaned up.
 
 ---
 
@@ -215,12 +292,25 @@ local MyFSM = BaseStateMachine.Extend({
 *   **Summary**: Drives all active state machines for one tick. Iterates over all registered machines, respects priority/offset, and calls `_Update(dt)` on each.
 *   **Parameters**: `dt` (number): Delta time since last step.
 
+#### ✅ Best Use Cases (static methods)
+*   **`DisableInternalLoop`**: Always called by `RegisterComponents()` — in production use this is automatic.
+*   **`EnableInternalLoop`**: Re-enabling the internal loop during unit tests so tests don't depend on the Scheduler.
+*   **`Step(dt)`**: Driving all FSMs from a custom Heartbeat in test harnesses or standalone scripts.
+
+#### 💡 Suggested Use Cases
+*   **`Step(dt)`** in integration tests: call it with a fixed `dt` to advance all machines deterministically.
+
+#### ❌ Poor Use Cases
+*   **`Step` alongside `RegisterComponents()`**: Don't call `Step` manually when `RegisterComponents()` is active — the Scheduler already calls it via `"GlobalStateMachineHeartbeat"`. Double-stepping corrupts priority frame counters.
+
 ---
 
 ## 📋 Full Method Inventory
 
 | Method | Role |
 | :--- | :--- |
+| `Initialize(Util)` | Static module init (called by Orchestrator) |
+| `new(params)` | Creates an FSM instance (not yet started) |
 | `Extend(extensionParams)` | Factory: creates new FSM class |
 | `RegisterStates()` | **Must override** — register states here |
 | `Start(params?)` | Begins the FSM |
@@ -259,3 +349,36 @@ Errors raised by the cleanup function are caught via `pcall` and logged at `ERRO
 
 > [!TIP]
 > **Context Shadowing**: You can access variables in `fsm.Context` directly via `fsm.Variable`. The framework checks Context automatically if the key isn't a method or built-in field.
+
+---
+
+## ⚠️ Common Pitfalls
+
+1. **Calling `ChangeState` before `Start`** — The machine is not active; the call is silently discarded. Always call `Start()` first.
+
+2. **Forgetting to override `RegisterStates`** — If `RegisterStates` is not overridden, no states are registered. The machine will start but immediately have no valid state to execute.
+
+3. **Calling `AddState` after `Start`** — States must be registered in `RegisterStates()` before the machine starts. Adding states at runtime has no effect on the running machine's transition table.
+
+4. **Not listing terminal states in `validStates`** — If `validStates` is provided and a terminal state is omitted from it, the framework logs a warning and skips it. The state will never auto-terminate.
+
+5. **Calling `ChangeState` from a synchronous `OnEnter` body** — This is now safe (queued via reentrance guard), but be aware the queued transition only fires *after* the current `OnEnter` completes. If you call `ChangeState` multiple times inside one `OnEnter`, only the *last* enqueued transition executes.
+
+6. **Relying on `Fail` to collect logs not at `ERROR` level** — `Fail()` only auto-collects `ERROR`-level Logger history entries. `WARN` and `INFO` entries are ignored. Log failure context at `ERROR` level for it to appear in the failure reason.
+
+7. **Using `Priority = 1` for all machines** — Every machine runs every frame. For background logic (patrol, housekeeping), set `Priority = Priorities.Low` (10) or `Priorities.Background` (30) to reduce per-frame overhead.
+
+8. **Double-registering `Step` manually** — If `RegisterComponents()` was called, `"GlobalStateMachineHeartbeat"` in the Scheduler already drives `Step`. Calling `Step` from a second Heartbeat connection will execute every machine twice per frame.
+
+9. **Ignoring `_legacyCleanup` in function states** — If a function state returns a cleanup function and the machine is destroyed while still in that state, the cleanup runs in `_Teardown`. If your cleanup function yields or errors, it may silently swallow exceptions. Wrap it in `pcall` if it can throw.
+
+10. **Creating sub-machines inside `_Update`** — `AddSubMachine` is designed for use in `RegisterStates`. Creating sub-machines every frame produces unbounded instance allocation.
+
+---
+
+## 🔗 See Also
+
+- [Hierarchical FSM](Hierarchical-FSM) — pattern guide for sub-machine composition
+- [API: Signal](API-Signal) — `Completed`, `Failed`, `Cancelled`, `StateChanged` signal API
+- [API: Scheduler](API-Scheduler) — how FSM updates are frame-budgeted via the Scheduler
+- [Architecture](Architecture) — full framework topology and update pipeline
