@@ -2,7 +2,7 @@
 
 ![Wiki Pages](https://img.shields.io/badge/wiki-34_pages-informational)
 ![API Pages](https://img.shields.io/badge/API-16_pages-blue)
-![Tests](https://img.shields.io/badge/tests-267_ServiceManager-success)
+![Tests](https://img.shields.io/badge/tests-17_specs-success)
 ![Rojo Ready](https://img.shields.io/badge/Rojo-ready-red?logo=robloxstudio)
 ![Runtime](https://img.shields.io/badge/runtime-server_authoritative-6f42c1)
 ![Dashboard](https://img.shields.io/badge/ServiceManager-9_subsystems-8a2be2)

@@ -475,9 +475,9 @@ export type Orchestrator = {
 --!strict
 local Types = require(path.to.Types)
 
-local function bindCombat(entity: Types.BaseEntity, fsm: Types.BaseStateMachine)
+local function bindEntityFSM(entity: Types.BaseEntity, fsm: Types.BaseStateMachine)
     entity:Manage(fsm.Completed:Connect(function()
-        entity:Log({ Level = "INFO", Message = "combat finished" })
+        entity:Log({ Level = "INFO", Message = "FSM completed" })
     end))
 end
 ```

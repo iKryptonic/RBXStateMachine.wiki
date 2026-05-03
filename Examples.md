@@ -315,6 +315,9 @@ Source feature: `BaseStateMachine:AddSubMachine()`
 
 A good HFSM pattern is to let the parent own phase-level behavior while the child owns the details.
 
+> [!NOTE]
+> The following is a **conceptual pattern example** — it is not shipped in the `example/` folder. For shipped examples, see `DoorEntityExample.luau`, `DoorStateMachineExample.luau`, and `TrafficLightFSMExample.luau`.
+
 ### Parent machine
 
 ```lua

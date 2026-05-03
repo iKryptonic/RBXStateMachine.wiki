@@ -448,13 +448,13 @@ end
 
 ```lua
 local entity = Orchestrator.CreateEntity({
-    EntityClass = "PlayerEntity",
-    EntityId = "Player_" .. player.UserId,
+    EntityClass = "DoorEntity",
+    EntityId = "Door_Lobby_01",
     Persistent = true,
-    PersistenceKey = "Player_" .. player.UserId,
+    PersistenceKey = "Door_Lobby_01",
     Context = {
-        Instance = player,
-        OwnerId = script.Name,
+        Instance = workspace.Doors.Lobby_01,
+        OwnerId = "server",
     },
 })
 ```

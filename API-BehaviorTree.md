@@ -310,12 +310,20 @@ local function ChangeStateNode(targetState)
     end
 end
 
-local combatTree = BT.Selector({
+local doorDecisionTree = BT.Selector({
     BT.Sequence({
-        BT.Condition(function(fsm) return fsm.Context.TargetDistance and fsm.Context.TargetDistance < 5 end),
-        ChangeStateNode("Attack"),
+        BT.Condition(function(fsm)
+            return fsm.Context.IsLocked == true
+        end),
+        ChangeStateNode("Locked"),
     }),
-    ChangeStateNode("Chase"),
+    BT.Sequence({
+        BT.Condition(function(fsm)
+            return fsm.Context.ShouldOpen == true
+        end),
+        ChangeStateNode("Opening"),
+    }),
+    ChangeStateNode("Idle"),
 })
 ```
 

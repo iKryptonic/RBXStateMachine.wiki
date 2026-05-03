@@ -356,13 +356,13 @@ So if you need persistence-schema migration dispatch, you should embed your own 
 ### Recommended persistence schema version pattern
 
 ```lua
-function PlayerEntity:Serialize()
+function entity:Serialize()
     local data = self.Super:Serialize()
     data._schemaVersion = 3
     return data
 end
 
-function PlayerEntity:Deserialize(data)
+function entity:Deserialize(data)
     local v = data._schemaVersion or 1
 
     if v < 2 and data.Level ~= nil and data.Experience == nil then

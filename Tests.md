@@ -20,7 +20,10 @@ FSM/Orchestrator/ServiceManager/Tests/
 └── RunAllTests.luau
 ```
 
-The repository currently contains **18** `*.spec.luau` files under `Specs/`.
+The repository currently contains **17** `*.spec.luau` files under `Specs/`.
+
+> [!NOTE]
+> `17` is the number of spec files. The suite still contains many more individual test cases inside those files.
 
 ### What lives where
 
